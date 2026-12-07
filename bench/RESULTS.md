@@ -10,7 +10,7 @@ Run on 2026-12-07 (IST). Raw numbers: [`results/raw.tsv`](results/raw.tsv). Scri
 | no diff | 9.0 s (8.8–9.4) | 6.5 s (6.4–6.8) | 1.39 | td ≤ 1.2 × rd | **FAIL** |
 | big ID gap: 10^12 jump, 1,000 changed rows | 57.7 s (52.3–61.0) | 76.5 s (71.6–146.3) | 0.75 | none set | tablediff faster |
 
-5 timed runs per tool and scenario, after one discarded warm-up run each. The two tools are interleaved run by run. Both tools found the same number of differing keys in every run: 0, 1,000 and 100,000. So they did comparable work.
+5 timed runs per tool and scenario, after one discarded warm-up run each. The two tools are interleaved run by run. Both tools found the same number of differing keys in every run: 0, 1,000 and 100,000. `run.sh` also checks every run's set of differing keys, for both tools, against the rows `setup.sh` planted (the same predicates, read back from A), and stops on any mismatch.
 
 ## Why the two targets were missed
 
@@ -43,7 +43,7 @@ Likely fix, as a separate PR: encode the row as `row(v1, v2, ...)::text` over th
 **Commands.**
 - tablediff: `tablediff -table bench_X -workers 8 A B`, with default `-factor 16 -leaf 1024 -rechecks 3`.
 - reladiff: `PGTZ=UTC reladiff A bench_X B bench_X -k id -c account -c amount -c ts -c status -c note --threads 8`, with default bisection settings.
-- Wall time is measured around the whole process. Differing keys are tablediff's output lines, and the distinct ids in reladiff's `+`/`-` lines.
+- Wall time is measured around the whole process. Differing keys are the ids on tablediff's output lines and the distinct ids in reladiff's `+`/`-` lines; both sets must equal the planted ids.
 
 **Why `PGTZ=UTC` for reladiff.** reladiff 0.6.0 runs `SET TIME ZONE 'UTC'` on one pooled connection only. Its other `--threads` connections keep the server default. Server B here runs Asia/Kolkata, so without `PGTZ` those threads render the same `timestamptz` 5:30 apart and report false differences. On a 300k-row identical pair, `--threads 8` gave 37,500, 0 and 18,750 false lines in three runs; `--threads 1` and a UTC server gave 0. libpq reads `PGTZ`, which sets the zone on every connection, so with it reladiff's answers are correct and the timing is fair. tablediff needs no session setting: it hashes timestamps as epoch values.
 
