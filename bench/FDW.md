@@ -21,7 +21,7 @@ The table is [`summarize-fdw.sh`](summarize-fdw.sh)'s output, with scenario name
 
 Read plainly:
 - **No diff:** tablediff is 5× faster and moves about 8 KB against 1.1 GB.
-- **Gap:** fdw is faster on this box, by 10%. tablediff still moves 1.6% of the bytes.
+- **Gap:** roughly even on loopback. fdw's median is 10% lower here (tablediff 62.4–64.5 s, fdw 54.3–64.5 s), but the same tablediff binary took 52.3–61.0 s on the same box and data in #7's first run. That's as big as the difference, so the sign isn't established. tablediff moves 1.6% of the bytes.
 - **Dense:** fdw is 2.5× faster. tablediff moves 59% of fdw's bytes, so the byte advantage mostly goes away too. With 1% of rows changed and spread evenly, every 1,024-row leaf has about 10 changed rows, so every leaf mismatches. tablediff then fetches a (key, hash) pair for every row on both sides, plus the checksum and split-key passes above them.
 - **Raising `work_mem` made fdw slower, not faster.** At 2GB the planner switches from sort-based `SetOp` (spilling about 1.7 GB per sort at 4 MB) to in-memory `HashSetOp`, and on this box that is 17% slower on no diff and about the same on gap and dense (+1%, +3%). So the default 4 MB doesn't flatter tablediff here. The plans are in [`results/plans/`](results/plans/).
 
