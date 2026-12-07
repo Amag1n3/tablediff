@@ -1,3 +1,4 @@
+expression	run	wall_ms	load1
 reladiff	1	41909	1.72
 row-text	1	19733	1.43
 concat_ws	1	14184	1.39
