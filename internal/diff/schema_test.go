@@ -185,3 +185,33 @@ func TestReverifyInBatches(t *testing.T) {
 		t.Fatalf("batched re-read: fp=%d missed=%d wrongKind=%d unstable=%d of %d planted", fp, missed, wrong, unstable, len(truth))
 	}
 }
+
+// Each pair of rows would hash the same if the joined encoding could be split
+// more than one way: text without its length prefix (1, 2), columns without
+// the separator (4; columns are joined in name order, so n and nb are
+// adjacent), or NULL without its marker (3, 5).
+func TestEncodingIsUnambiguous(t *testing.T) {
+	p, run := sameServer(t, "DROP TABLE IF EXISTS td_diff_ea, td_diff_eb")
+	cols := "(id bigint PRIMARY KEY, t1 text, t2 text, n numeric, nb bytea, b bytea)"
+	run("DROP TABLE IF EXISTS td_diff_ea, td_diff_eb",
+		"CREATE TABLE td_diff_ea "+cols, "CREATE TABLE td_diff_eb "+cols,
+		`INSERT INTO td_diff_ea VALUES
+			(1, 'a,b', 'c', 1, NULL, NULL),
+			(2, NULL, 'x', 1, NULL, NULL),
+			(3, '', 'x', 1, NULL, NULL),
+			(4, 'x', 'y', 12, '\x34', NULL),
+			(5, 'x', 'y', 1, NULL, NULL)`,
+		`INSERT INTO td_diff_eb VALUES
+			(1, 'a', 'b,c', 1, NULL, NULL),
+			(2, '~', 'x', 1, NULL, NULL),
+			(3, NULL, 'x', 1, NULL, NULL),
+			(4, 'x', 'y', 1234, '', NULL),
+			(5, 'x', 'y', 1, NULL, '')`)
+	rows, err := Tables(context.Background(), Side{p, "td_diff_ea"}, Side{p, "td_diff_eb"}, Defaults)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 5 {
+		t.Fatalf("got %d differences, want all 5 rows: %v", len(rows), rows)
+	}
+}

@@ -155,11 +155,19 @@ func names(cols []column) []string {
 // servers exactly when Postgres considers the values equal, whatever each
 // session's TimeZone, DateStyle or extra_float_digits. row::text would
 // render through all of those settings.
+//
+// newSQL joins the columns with ',' and every expression maps NULL to '~'.
+// Only text can contain those two characters, so only text pays for a length
+// prefix; every other canonical form is drawn from [0-9A-Za-z.-]. With the
+// column types fixed by sameShape, the joined string parses back one way.
 func encode(c column) (string, error) {
 	q := pgx.Identifier{c.name}.Sanitize()
 	var v string
 	switch c.typ {
-	case "int2", "int4", "int8", "bool", "uuid", "text", "varchar", "bpchar":
+	case "text", "varchar", "bpchar":
+		v = q + "::text" // bpchar drops trailing blanks, as its = does
+		return fmt.Sprintf("coalesce(octet_length(%[1]s) || ':' || %[1]s, '~')", v), nil
+	case "int2", "int4", "int8", "bool", "uuid":
 		v = q + "::text"
 	case "numeric":
 		v = "trim_scale(" + q + ")::text" // 1.0 = 1.00
@@ -173,9 +181,7 @@ func encode(c column) (string, error) {
 	default:
 		return "", fmt.Errorf("column %s has type %s: %w", c.name, c.decl, ErrUnsupported)
 	}
-	// Length-prefix each value so the concatenation can't be ambiguous, and
-	// mark NULL apart from ''.
-	return fmt.Sprintf("CASE WHEN %[1]s IS NULL THEN 'N' ELSE 'V' || octet_length(%[2]s) || ':' || %[2]s END", q, v), nil
+	return "coalesce(" + v + ", '~')", nil
 }
 
 // sqlText holds the SQL fragments for one side, built once.
@@ -201,7 +207,7 @@ func newSQL(sc schema) sqlText {
 	}
 	s.keyList, s.keyText = strings.Join(list, ", "), strings.Join(txt, ", ")
 	// COLLATE "C" so a nondeterministic column collation can't change the hash.
-	s.rowHash = "hashtextextended((" + strings.Join(enc, " || ") + `) COLLATE "C", 0)`
+	s.rowHash = "hashtextextended((" + strings.Join(enc, " || ',' || ") + `) COLLATE "C", 0)`
 	return s
 }
 
