@@ -9,6 +9,10 @@
 # Every run's differing keys, for both tools, must equal the rows setup.sh
 # planted, or the script stops; so the two tools also agree with each other.
 #
+# Appends to $OUT, one row per run:
+#   tool scenario kind run wall_ms keys bytes start mono_ms load1 steal_ms cpu_psi_ms io_psi_ms
+# The last five describe the box during the run (see sample).
+#
 # Needs the bench/setup.sh tables, superuser on A (for postgres_fdw), and
 # trust or .pgpass auth. All servers on 127.0.0.1, user and db postgres.
 #
@@ -74,6 +78,17 @@ stop_proxy pb > /dev/null
 
 ms() { echo $(( $(date +%s%N) / 1000000 )); }
 
+# Box state, for explaining outliers. Prints: monotonic ms, CPU steal ms (all
+# CPUs), and the cpu and io pressure "some" totals in ms. Wall time and
+# monotonic time disagree when the box is paused and its wall clock is then
+# stepped forward.
+sample() {
+  awk '{ printf "%d ", $1 * 1000 }' /proc/uptime
+  awk '$1 == "cpu" { printf "%d ", $9 * 10 }' /proc/stat
+  for f in cpu io; do awk -F'total=' 'NR == 1 { printf "%d ", $2 / 1000 }' "/proc/pressure/$f"; done
+  echo
+}
+
 # The baseline query. B's table is fetched once (MATERIALIZED) and compared
 # with EXCEPT both ways; only the differing keys go back to the client.
 fdw_sql() { # schema table
@@ -92,8 +107,11 @@ planted() { # scenario -> $tmp/planted
   psql "$A" -qXAt -c "SELECT id FROM bench_$1 WHERE $where" | sort > "$tmp/planted"
 }
 
-run() { # tool scenario a_port b_port fdw_schema -> prints wall_ms, sorted keys in $tmp/keys
-  local t0 t1
+run() { # tool scenario a_port b_port fdw_schema -> prints "wall_ms box", sorted keys in $tmp/keys
+  local t0 t1 start load m0 s0 c0 i0 m1 s1 c1 i1
+  start=$(date +%FT%T)
+  load=$(cut -d' ' -f1 /proc/loadavg)
+  read -r m0 s0 c0 i0 < <(sample)
   t0=$(ms)
   case $1 in
   fdw) psql "$(url "$3")" -qXAt -v ON_ERROR_STOP=1 -c "$(fdw_sql "$5" "bench_$2")" > "$tmp/out" ;;
@@ -103,8 +121,10 @@ run() { # tool scenario a_port b_port fdw_schema -> prints wall_ms, sorted keys 
     ;;
   esac
   t1=$(ms)
+  read -r m1 s1 c1 i1 < <(sample)
   sort "$tmp/out" > "$tmp/keys"
-  echo "$((t1 - t0))"
+  # box: start  mono_ms  load1  steal_ms  cpu_psi_ms  io_psi_ms
+  echo "$((t1 - t0)) $start $((m1 - m0)) $load $((s1 - s0)) $((c1 - c0)) $((i1 - i0))"
 }
 
 check() { # tool scenario -> prints key count, or stops the run
@@ -119,24 +139,24 @@ check() { # tool scenario -> prints key count, or stops the run
 for sc in $SCENARIOS; do
   planted "$sc"
   for tool in fdw tablediff; do
-    w=$(run "$tool" "$sc" "$A_PORT" "$B_PORT" fdw_b)
+    read -r w box < <(run "$tool" "$sc" "$A_PORT" "$B_PORT" fdw_b)
     k=$(check "$tool" "$sc")
-    echo "warmup $tool $sc ${w}ms keys=$k" >&2
+    echo "warmup $tool $sc ${w}ms keys=$k $box" >&2
   done
   for i in $(seq 1 "$RUNS"); do
     for tool in fdw tablediff; do
-      w=$(run "$tool" "$sc" "$A_PORT" "$B_PORT" fdw_b)
+      read -r w box < <(run "$tool" "$sc" "$A_PORT" "$B_PORT" fdw_b)
       k=$(check "$tool" "$sc")
-      printf "%s\t%s\ttime\t%s\t%s\t%s\t\n" "$tool" "$sc" "$i" "$w" "$k" | tee -a "$OUT"
+      printf "%s\t%s\ttime\t%s\t%s\t%s\t\t%s\n" "$tool" "$sc" "$i" "$w" "$k" "${box// /$'\t'}" | tee -a "$OUT"
     done
   done
   for tool in fdw tablediff; do
     start_proxy pa "$PA_PORT" "$A_PORT"
     start_proxy pb "$PB_PORT" "$B_PORT"
-    w=$(run "$tool" "$sc" "$PA_PORT" "$PB_PORT" fdw_bp)
+    read -r w box < <(run "$tool" "$sc" "$PA_PORT" "$PB_PORT" fdw_bp)
     k=$(check "$tool" "$sc")
     ba=$(stop_proxy pa)
     bb=$(stop_proxy pb)
-    printf "%s\t%s\tbytes\t1\t%s\t%s\t%s\n" "$tool" "$sc" "$w" "$k" "$((ba + bb))" | tee -a "$OUT"
+    printf "%s\t%s\tbytes\t1\t%s\t%s\t%s\t%s\n" "$tool" "$sc" "$w" "$k" "$((ba + bb))" "${box// /$'\t'}" | tee -a "$OUT"
   done
 done
