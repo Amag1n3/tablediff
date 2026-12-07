@@ -1,16 +1,20 @@
 # tablediff vs reladiff, 10M rows
 
-Run on 2026-12-07 (IST). Raw numbers: [`results/raw.tsv`](results/raw.tsv). Scripts: [`setup.sh`](setup.sh) builds the data, [`run.sh`](run.sh) times both tools, [`summarize.sh`](summarize.sh) makes the tables, including the ratio of medians.
+Run on 2026-12-07, 20:19–21:16 IST. Raw numbers: [`results/raw.tsv`](results/raw.tsv). Scripts: [`setup.sh`](setup.sh) builds the data, [`run.sh`](run.sh) times both tools, [`summarize.sh`](summarize.sh) makes the tables, including the ratio of medians.
 
 ## Result
 
 | scenario | tablediff median (min–max) | reladiff median (min–max) | ratio td/rd | target | verdict |
 |---|---|---|---|---|---|
-| dense: 100,000 changed rows (1%) | 129.8 s (122.4–151.0) | 107.3 s (102.6–115.6) | 1.21 | td ≤ 0.95 × rd | **FAIL** |
-| no diff | 9.0 s (8.8–9.4) | 6.5 s (6.4–6.8) | 1.39 | td ≤ 1.2 × rd | **FAIL** |
-| big ID gap: 10^12 jump, 1,000 changed rows | 57.7 s (52.3–61.0) | 76.5 s (71.6–146.3) | 0.75 | none set | tablediff faster |
+| dense: 100,000 changed rows (1%) | 174.9 s (159.2–196.4) | 155.1 s (122.3–166.0) | 1.13 | td ≤ 0.95 × rd | **FAIL** |
+| no diff | 10.3 s (10.1–12.0) | 7.5 s (7.0–8.8) | 1.39 | td ≤ 1.2 × rd | **FAIL** |
+| big ID gap: 10^12 jump, 1,000 changed rows | 62.0 s (57.6–64.0) | 87.4 s (79.4–299.0) | 0.71 | none set | tablediff faster |
 
-5 timed runs per tool and scenario, after one discarded warm-up run each. The two tools are interleaved run by run. Both tools found the same number of differing keys in every run: 0, 1,000 and 100,000. `run.sh` also checks every run's set of differing keys, for both tools, against the rows `setup.sh` planted (the same predicates, read back from A), and stops on any mismatch.
+5 timed runs per tool and scenario, after one warm-up run each. Warm-ups are logged as run 0 in `raw.tsv` and left out of the table. The two tools alternate run by run, and which goes first flips each run. The cache is warm: the data (about 7.5 GB) fits in the OS page cache, and caches are not dropped between runs. Per-run ratios, tablediff/reladiff: dense 1.06–1.30, no diff 1.36–1.46, gap 0.72–0.75 apart from one run (0.19, the 299 s reladiff run). No per-run pair flips a verdict.
+
+Both tools found the same number of differing keys in every run: 0, 1,000 and 100,000. `run.sh` also checks every run's set of differing keys, for both tools, against the rows `setup.sh` planted (the same predicates, read back from A), and stops on any mismatch. Every run, warm-ups included, passed.
+
+These numbers replace a first run of the same scripts earlier the same day (dense 129.8 vs 107.3 s, 1.21; no diff 9.0 vs 6.5 s, 1.39; gap 57.7 vs 76.5 s, 0.75). The box was busier during this run (load average 10–15 on 8 vCPUs, including other users' processes), which is why both tools are slower. Every verdict is the same.
 
 ## Why the two targets were missed
 
@@ -26,11 +30,11 @@ These are measured, not guessed. Diagnostic runs below are **not** part of the r
 | the same values joined by `concat_ws` (not injective, shown for scale) | 10.9 s |
 | `count(*)` only | 0.9 s |
 
-The canonical functions themselves (`trim_scale`, `extract(epoch)`) are not the main cost. The cost is building the length prefix: each value is computed twice (once for `octet_length`, once for the text), wrapped in a `CASE`, and joined with four concatenations per column. With 2 workers the numbers line up with the benchmark: 9.0 s against 6.5 s.
+The canonical functions themselves (`trim_scale`, `extract(epoch)`) are not the main cost. The cost is building the length prefix: each value is computed twice (once for `octet_length`, once for the text), wrapped in a `CASE`, and joined with four concatenations per column. With 2 workers the numbers line up with the first full run: 9.0 s against 6.5 s.
 
 Likely fix, as a separate PR: encode the row as `row(v1, v2, ...)::text` over the canonical text values. Record output quotes and escapes every value and writes NULL as an empty field and `''` as `""`, so it stays unambiguous. On one core that measured 16.5 s against 28.8 s, which would put no-diff under reladiff. It changes the hash format, so it needs the gate re-run.
 
-**Dense (1.21×): the default bisection shape does too many full passes.** With 1% of rows changed, every range mismatches all the way down. Each level re-hashes every row and also runs a `row_number()` scan to find split keys. The defaults (`-factor 16 -leaf 1024`) take about 5 levels to reach the leaves. reladiff's defaults (factor 32, download threshold 16,384) reach them in about 2. A single diagnostic run of tablediff with reladiff's shape (`-factor 32 -leaf 16384`) took **40.5 s** on dense and 41.0 s on gap. That one run is not a measured result, but it says the algorithm is not the problem; the defaults are. Changing the defaults is a design decision (bigger leaves move more hashes per range on sparse diffs), so this PR doesn't change them.
+**Dense (1.13×): the default bisection shape does too many full passes.** With 1% of rows changed, every range mismatches all the way down. Each level re-hashes every row and also runs a `row_number()` scan to find split keys. The defaults (`-factor 16 -leaf 1024`) take about 5 levels to reach the leaves. reladiff's defaults (factor 32, download threshold 16,384) reach them in about 2. A single diagnostic run of tablediff with reladiff's shape (`-factor 32 -leaf 16384`) took **40.5 s** on dense and 41.0 s on gap. That one run is not a measured result, but it says the algorithm is not the problem; the defaults are. Changing the defaults is a design decision (bigger leaves move more hashes per range on sparse diffs), so this PR doesn't change them.
 
 ## Setup
 
@@ -50,7 +54,7 @@ Likely fix, as a separate PR: encode the row as `row(v1, v2, ...)::text` over th
 **Box.**
 - KVM guest, 8 vCPU "Intel Xeon Processor" (1 thread per core), 16 GB RAM, virtio disks. It's a shared cloud box, so expect noise.
 - Both Postgres servers and both tools run on the same box over loopback TCP.
-- A run interrupted by a box pause shows as an outlier. The two warm-ups during one pause took 561 s and 852 s and were discarded, and reladiff gap run 3 (146 s) is kept in the spread. Medians are robust to it.
+- Outliers are kept in the spread: the tablediff dense warm-up (471 s, run 0, not in the table) and reladiff gap run 2 (299 s). I haven't established their cause. Medians are robust to them.
 
 **Versions.**
 - tablediff at `02bd273` (main after #5), built with Go 1.27.3.

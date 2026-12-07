@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 # Median and spread per tool and scenario from run.sh output (wall_ms in
 # column 4), then the tablediff/reladiff ratio of medians. Prints markdown.
+# Run 0 is the warm-up and is left out.
 set -euo pipefail
 IN=${1:-bench/results/raw.tsv}
 echo "| scenario | tool | runs | median s | min s | max s | differing keys |"
 echo "|---|---|---|---|---|---|---|"
 for sc in $(cut -f2 "$IN" | awk '!seen[$0]++'); do
   for tool in $(cut -f1 "$IN" | awk '!seen[$0]++'); do
-    awk -F'\t' -v t="$tool" -v s="$sc" '$1==t && $2==s {print $4, $5}' "$IN" | sort -n | awk -v t="$tool" -v s="$sc" '
+    awk -F'\t' -v t="$tool" -v s="$sc" '$1==t && $2==s && $3>0 {print $4, $5}' "$IN" | sort -n | awk -v t="$tool" -v s="$sc" '
       { w[NR]=$1; k[$2]=1 }
       END {
         if (NR == 0) exit
@@ -21,7 +22,7 @@ echo
 echo "| scenario | ratio td/rd (medians) |"
 echo "|---|---|"
 for sc in $(cut -f2 "$IN" | awk '!seen[$0]++'); do
-  med() { awk -F'\t' -v t="$1" -v s="$sc" '$1==t && $2==s {print $4}' "$IN" | sort -n |
+  med() { awk -F'\t' -v t="$1" -v s="$sc" '$1==t && $2==s && $3>0 {print $4}' "$IN" | sort -n |
     awk '{ w[NR]=$1 } END { print (NR % 2) ? w[(NR+1)/2] : (w[NR/2] + w[NR/2+1]) / 2 }'; }
   awk -v s="$sc" -v a="$(med tablediff)" -v b="$(med reladiff)" 'BEGIN { printf "| %s | %.3f |\n", s, a/b }'
 done

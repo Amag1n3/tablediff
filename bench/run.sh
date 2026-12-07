@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Times tablediff and reladiff on the bench/setup.sh tables. One warm-up run
-# per tool and scenario is discarded; then RUNS timed runs, interleaving the
-# two tools so drift on a shared box hits both alike. Every run's set of
+# per tool and scenario (logged as run 0, left out of the summary), then RUNS
+# timed runs. The tools alternate run by run, and which one goes first flips
+# each run, so drift on a shared box hits both alike. Every run's set of
 # differing keys must equal the planted set, or the script stops. Appends to
 # $OUT:
 #   tool  scenario  run  wall_ms  differing_keys
@@ -69,13 +70,10 @@ check() { # tool scenario -> prints key count, or stops the run
 
 for sc in $SCENARIOS; do
   planted "$sc"
-  for tool in tablediff reladiff; do
-    w=$("run_$tool" "$sc")
-    k=$(check "$tool" "$sc")
-    echo "warmup $tool $sc ${w}ms keys=$k" >&2
-  done
-  for i in $(seq 1 "$RUNS"); do
-    for tool in tablediff reladiff; do
+  for i in $(seq 0 "$RUNS"); do
+    order="tablediff reladiff"
+    [ $((i % 2)) -eq 0 ] || order="reladiff tablediff"
+    for tool in $order; do
       w=$("run_$tool" "$sc")
       k=$(check "$tool" "$sc")
       printf "%s\t%s\t%s\t%s\t%s\n" "$tool" "$sc" "$i" "$w" "$k" | tee -a "$OUT"
