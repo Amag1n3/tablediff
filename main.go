@@ -3,11 +3,17 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"os"
+	"strings"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/Amag1n3/tablediff/internal/diff"
 )
 
 // Exit codes follow diff(1): 0 same, 1 different, 2 trouble.
@@ -21,6 +27,7 @@ type config struct {
 	sourceURL string
 	targetURL string
 	table     string
+	opt       diff.Options
 }
 
 func main() {
@@ -36,19 +43,66 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "tablediff:", err)
 		return exitError
 	}
-	fmt.Fprintf(stderr, "tablediff: diffing %s is not implemented yet\n", cfg.table)
-	return exitError
+	rows, err := compare(context.Background(), cfg)
+	if err != nil {
+		fmt.Fprintln(stderr, "tablediff:", err)
+		return exitError
+	}
+	counts := map[diff.Kind]int{}
+	for _, r := range rows {
+		counts[r.Kind]++
+		fmt.Fprintf(stdout, "%s %s\n", marks[r.Kind], strings.Join(r.Key, ","))
+	}
+	fmt.Fprintf(stderr, "%d rows differ: %d missing, %d extra, %d changed, %d unstable\n", len(rows),
+		counts[diff.Missing], counts[diff.Extra], counts[diff.Changed], counts[diff.Unstable])
+	if len(rows) > 0 {
+		return exitDiff
+	}
+	return exitSame
+}
+
+// marks reads like a patch from source to target.
+var marks = map[diff.Kind]string{diff.Missing: "-", diff.Extra: "+", diff.Changed: "~", diff.Unstable: "?"}
+
+func compare(ctx context.Context, cfg config) ([]diff.Row, error) {
+	src, err := openPool(ctx, cfg.sourceURL, cfg.opt.Workers)
+	if err != nil {
+		return nil, fmt.Errorf("source: %w", err)
+	}
+	defer src.Close()
+	dst, err := openPool(ctx, cfg.targetURL, cfg.opt.Workers)
+	if err != nil {
+		return nil, fmt.Errorf("target: %w", err)
+	}
+	defer dst.Close()
+	return diff.Tables(ctx, diff.Side{Pool: src, Table: cfg.table}, diff.Side{Pool: dst, Table: cfg.table}, cfg.opt)
+}
+
+// Each worker holds at most one connection per side.
+func openPool(ctx context.Context, url string, workers int) (*pgxpool.Pool, error) {
+	pc, err := pgxpool.ParseConfig(url)
+	if err != nil {
+		return nil, err
+	}
+	pc.MaxConns = int32(workers)
+	return pgxpool.NewWithConfig(ctx, pc)
 }
 
 func parseArgs(args []string, stderr io.Writer) (config, error) {
 	fs := flag.NewFlagSet("tablediff", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	fs.Usage = func() {
-		fmt.Fprintln(stderr, "usage: tablediff -table NAME SOURCE_URL TARGET_URL")
+		fmt.Fprintln(stderr, "usage: tablediff -table NAME [flags] SOURCE_URL TARGET_URL")
+		fmt.Fprintln(stderr, "output: '-' only in source, '+' only in target, '~' changed, '?' kept changing")
 		fs.PrintDefaults()
 	}
-	var cfg config
+	cfg := config{opt: diff.Defaults}
 	fs.StringVar(&cfg.table, "table", "", "table to compare, optionally schema-qualified (required)")
+	fs.IntVar(&cfg.opt.Workers, "workers", cfg.opt.Workers, "range checks in flight; also connections per side")
+	fs.IntVar(&cfg.opt.Factor, "factor", cfg.opt.Factor, "pieces per split of a mismatched range")
+	fs.IntVar(&cfg.opt.Leaf, "leaf", cfg.opt.Leaf, "row count at which a range is compared row by row")
+	fs.IntVar(&cfg.opt.Rechecks, "rechecks", cfg.opt.Rechecks, "re-reads of a differing row before it is reported as unstable")
+	fs.DurationVar(&cfg.opt.RecheckDelay, "recheck-delay", cfg.opt.RecheckDelay, "pause before each re-read round, e.g. 2s for replicas with lag")
 	if err := fs.Parse(args); err != nil {
 		return config{}, err
 	}

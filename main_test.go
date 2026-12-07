@@ -3,6 +3,8 @@ package main
 import (
 	"io"
 	"testing"
+
+	"github.com/Amag1n3/tablediff/internal/diff"
 )
 
 func TestParseArgs(t *testing.T) {
@@ -10,7 +12,7 @@ func TestParseArgs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := config{sourceURL: "postgres://a", targetURL: "postgres://b", table: "public.tx"}
+	want := config{sourceURL: "postgres://a", targetURL: "postgres://b", table: "public.tx", opt: diff.Defaults}
 	if cfg != want {
 		t.Fatalf("got %+v, want %+v", cfg, want)
 	}
@@ -35,5 +37,15 @@ func TestRunExitCodes(t *testing.T) {
 	}
 	if got := run(nil, io.Discard, io.Discard); got != exitError {
 		t.Errorf("no args: exit %d, want %d", got, exitError)
+	}
+}
+
+func TestParseArgsTuning(t *testing.T) {
+	cfg, err := parseArgs([]string{"-table", "tx", "-workers", "2", "-leaf", "10", "a", "b"}, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.opt.Workers != 2 || cfg.opt.Leaf != 10 || cfg.opt.Factor != diff.Defaults.Factor {
+		t.Fatalf("got %+v", cfg.opt)
 	}
 }
