@@ -17,7 +17,7 @@ SELECT DISTINCT id FROM ((TABLE bench_X EXCEPT TABLE b) UNION ALL (TABLE b EXCEP
 | big ID gap, 1,000 changed | 58.6 s (58.3–58.6) | 64.7 s (62.6–67.0) | 1.10 | 1,138,269,875 | 18,335,437 | 0.016 |
 | dense, 100,000 changed (1%) | 55.9 s (54.4–63.8) | 139.9 s (136.0–520.5) | 2.50 | 1,110,040,888 | 650,528,899 | 0.59 |
 
-3 timed runs per tool and scenario after one discarded warm-up each, interleaved, then one more run of each through the byte counter. Both found the same number of differing keys in every run (0, 1,000, 100,000). B's tables are about 1.0 GB each on disk.
+3 timed runs per tool and scenario after one discarded warm-up each, interleaved, then one more run of each through the byte counter. Both found the same number of differing keys in every run (0, 1,000, 100,000). `fdw.sh` checks every run's set of differing keys, for both tools, against the rows `setup.sh` planted, and stops on any mismatch, so the two tools also agree key for key. B's tables are about 1.0 GB each on disk.
 
 Read plainly:
 - **No diff:** tablediff is 5× faster and moves about 8 KB against 1.1 GB.
@@ -47,7 +47,6 @@ The figure is the sum over both proxies. Timed runs use direct connections, so t
 
 ## What this does not check
 
-- Differing keys are compared as counts, not as sets. `run.sh` in #7 does the key-set check; this script doesn't yet.
 - One run per tool for bytes. The counts depend only on the data and the algorithm, so they should repeat; the two nodiff fdw bytes runs I have both gave 1,108,251,999.
 
 ## Setup

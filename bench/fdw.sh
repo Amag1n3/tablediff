@@ -6,6 +6,9 @@
 # approaches are counted the same way: every byte on every TCP connection
 # that touches either server (client to A, client to B, A's fdw to B).
 #
+# Every run's differing keys, for both tools, must equal the rows setup.sh
+# planted, or the script stops; so the two tools also agree with each other.
+#
 # Needs the bench/setup.sh tables, superuser on A (for postgres_fdw), and
 # trust or .pgpass auth. All servers on 127.0.0.1, user and db postgres.
 #
@@ -78,32 +81,60 @@ fdw_sql() { # schema table
         SELECT DISTINCT id FROM ((TABLE $2 EXCEPT TABLE b) UNION ALL (TABLE b EXCEPT TABLE $2)) d"
 }
 
-run() { # tool scenario a_port b_port fdw_schema -> "wall_ms keys"
+# The rows setup.sh changed on B, as sorted ids. Same predicates as setup.sh.
+planted() { # scenario -> $tmp/planted
+  local where
+  case $1 in
+  nodiff) where=false ;;
+  gap) where="id % 10000 = 3" ;;
+  dense) where="id % 100 = 7" ;;
+  esac
+  psql "$A" -qXAt -c "SELECT id FROM bench_$1 WHERE $where" | sort > "$tmp/planted"
+}
+
+run() { # tool scenario a_port b_port fdw_schema -> prints wall_ms, sorted keys in $tmp/keys
   local t0 t1
   t0=$(ms)
   case $1 in
   fdw) psql "$(url "$3")" -qXAt -v ON_ERROR_STOP=1 -c "$(fdw_sql "$5" "bench_$2")" > "$tmp/out" ;;
-  tablediff) "$TABLEDIFF" -table "bench_$2" "$(url "$3")" "$(url "$4")" > "$tmp/out" 2> /dev/null || [ $? -eq 1 ] ;;
+  tablediff)
+    "$TABLEDIFF" -table "bench_$2" "$(url "$3")" "$(url "$4")" > "$tmp/raw" 2> "$tmp/err" || [ $? -eq 1 ]
+    cut -d' ' -f2 "$tmp/raw" > "$tmp/out"
+    ;;
   esac
   t1=$(ms)
-  echo "$((t1 - t0)) $(grep -c . "$tmp/out" || true)"
+  sort "$tmp/out" > "$tmp/keys"
+  echo "$((t1 - t0))"
+}
+
+check() { # tool scenario -> prints key count, or stops the run
+  if ! cmp -s "$tmp/keys" "$tmp/planted"; then
+    echo "$1 on $2: differing keys don't match the planted rows:" >&2
+    diff "$tmp/planted" "$tmp/keys" | head >&2
+    exit 1
+  fi
+  wc -l < "$tmp/keys"
 }
 
 for sc in $SCENARIOS; do
+  planted "$sc"
   for tool in fdw tablediff; do
-    read -r w k < <(run "$tool" "$sc" "$A_PORT" "$B_PORT" fdw_b)
+    w=$(run "$tool" "$sc" "$A_PORT" "$B_PORT" fdw_b)
+    k=$(check "$tool" "$sc")
     echo "warmup $tool $sc ${w}ms keys=$k" >&2
   done
   for i in $(seq 1 "$RUNS"); do
     for tool in fdw tablediff; do
-      read -r w k < <(run "$tool" "$sc" "$A_PORT" "$B_PORT" fdw_b)
+      w=$(run "$tool" "$sc" "$A_PORT" "$B_PORT" fdw_b)
+      k=$(check "$tool" "$sc")
       printf "%s\t%s\ttime\t%s\t%s\t%s\t\n" "$tool" "$sc" "$i" "$w" "$k" | tee -a "$OUT"
     done
   done
   for tool in fdw tablediff; do
     start_proxy pa "$PA_PORT" "$A_PORT"
     start_proxy pb "$PB_PORT" "$B_PORT"
-    read -r w k < <(run "$tool" "$sc" "$PA_PORT" "$PB_PORT" fdw_bp)
+    w=$(run "$tool" "$sc" "$PA_PORT" "$PB_PORT" fdw_bp)
+    k=$(check "$tool" "$sc")
     ba=$(stop_proxy pa)
     bb=$(stop_proxy pb)
     printf "%s\t%s\tbytes\t1\t%s\t%s\t%s\n" "$tool" "$sc" "$w" "$k" "$((ba + bb))" | tee -a "$OUT"
