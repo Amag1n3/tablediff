@@ -40,6 +40,59 @@ func optionsFor(seed uint64) Options {
 
 type tally struct{ cases, refused, planted, fp, missed, wrongKind, unstable int }
 
+// trapsFired is what keeps the gate honest: a harness that quietly stopped
+// planting differences or equal-but-different noise would score 0 and 0.
+// noise sums Pair.Noise over the run.
+func trapsFired(planted int, noise map[string]int) error {
+	if planted == 0 {
+		return errors.New("the run planted no differences")
+	}
+	if unfired := harness.UnfiredTraps(noise); len(unfired) > 0 {
+		return fmt.Errorf("these noise traps were never planted, so the gate did not test them: %v", unfired)
+	}
+	return nil
+}
+
+func TestTrapsFired(t *testing.T) {
+	if err := trapsFired(0, nil); err == nil {
+		t.Error("no planted differences and no noise passed")
+	}
+	if err := trapsFired(10, nil); err == nil {
+		t.Error("no noise passed")
+	}
+	all := map[string]int{}
+	for _, tr := range harness.Traps {
+		all[tr] = 1
+	}
+	if err := trapsFired(0, all); err == nil {
+		t.Error("no planted differences passed")
+	}
+	if err := trapsFired(10, all); err != nil {
+		t.Errorf("full run failed: %v", err)
+	}
+}
+
+// The two sides must really run under different session settings, or the
+// "hostile settings" half of the gate tests nothing.
+func requireSessions(t *testing.T, src, dst *pgxpool.Pool) {
+	t.Helper()
+	for name, want := range map[string]map[string]string{"source": srcSession, "target": dstSession} {
+		p := src
+		if name == "target" {
+			p = dst
+		}
+		for param, v := range want {
+			var got string
+			if err := p.QueryRow(context.Background(), "SELECT current_setting($1)", param).Scan(&got); err != nil {
+				t.Fatal(err)
+			}
+			if !strings.EqualFold(got, v) {
+				t.Fatalf("%s session has %s=%q, want %q", name, param, got, v)
+			}
+		}
+	}
+}
+
 // TestGate is the week-1 kill gate: across every key kind and many seeds,
 // the differ must report exactly the oracle's rows. Run more seeds with
 //
@@ -49,6 +102,8 @@ func TestGate(t *testing.T) {
 	ua, ub := pgtest.URLs(t)
 	a, b := pgtest.Conns(t)
 	src, dst := pool(t, ua, srcSession), pool(t, ub, dstSession)
+	requireSessions(t, src, dst)
+	noise := map[string]int{}
 
 	totals := map[harness.KeyKind]*tally{}
 	for _, k := range harness.KeyKinds {
@@ -72,6 +127,14 @@ func TestGate(t *testing.T) {
 			}
 			tl.cases++
 			tl.planted += len(truth)
+			noiseInCase := 0
+			for trap, n := range p.Noise {
+				noise[trap] += n
+				noiseInCase += n
+			}
+			if noiseInCase == 0 {
+				t.Fatalf("%s planted no noise rows: the harness stopped producing equal-but-different values", c)
+			}
 
 			rows, err := Tables(ctx, Side{src, p.Source}, Side{dst, p.Target}, optionsFor(seed))
 			switch {
@@ -92,6 +155,13 @@ func TestGate(t *testing.T) {
 			harness.Drop(ctx, b, p)
 		}
 	}
+	planted := 0
+	for _, x := range totals {
+		planted += x.planted
+	}
+	if err := trapsFired(planted, noise); err != nil {
+		t.Fatal(err)
+	}
 	var sb strings.Builder
 	fmt.Fprintf(&sb, "seeds %d..%d\n%-10s %6s %8s %8s %4s %7s %10s %9s\n", *gateFirst, *gateFirst+uint64(*gateSeeds)-1,
 		"key", "cases", "refused", "planted", "fp", "missed", "wrongKind", "unstable")
@@ -99,6 +169,7 @@ func TestGate(t *testing.T) {
 		x := totals[k]
 		fmt.Fprintf(&sb, "%-10s %6d %8d %8d %4d %7d %10d %9d\n", k, x.cases, x.refused, x.planted, x.fp, x.missed, x.wrongKind, x.unstable)
 	}
+	fmt.Fprintf(&sb, "noise rows planted: %v\n", noise)
 	t.Log("\n" + sb.String())
 }
 
