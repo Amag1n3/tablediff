@@ -13,6 +13,8 @@ type column struct {
 	name string
 	typ  string // pg_type.typname, e.g. int8, timestamptz
 	decl string // format_type(), e.g. numeric(18,2), used in casts and shape checks
+
+	nondeterministic string // collation name, set only when it is nondeterministic
 }
 
 type schema struct {
@@ -37,19 +39,34 @@ func loadSchema(ctx context.Context, s Side) (schema, error) {
 		return sc, fmt.Errorf("server version %d is below 14: %w", version, ErrUnsupported)
 	}
 	var oid uint32
-	if err := s.Pool.QueryRow(ctx, "SELECT $1::regclass::oid, $1::regclass::text", s.Table).Scan(&oid, &sc.table); err != nil {
+	var relkind string
+	var hasChildren bool
+	err := s.Pool.QueryRow(ctx, `
+		SELECT c.oid, c.oid::regclass::text, c.relkind::text, EXISTS (SELECT 1 FROM pg_inherits WHERE inhparent = c.oid)
+		FROM pg_class c WHERE c.oid = $1::regclass`, s.Table).Scan(&oid, &sc.table, &relkind, &hasChildren)
+	if err != nil {
 		return sc, err
 	}
+	// "FROM parent" also reads every inheritance child, and a primary key on
+	// the parent does not make keys unique across them. Duplicate keys would
+	// collapse into one row and hide differences. Declarative partitions
+	// (relkind 'p') have a global primary key, so they are fine.
+	if hasChildren && relkind != "p" {
+		return sc, fmt.Errorf("%s has inheritance children, so its primary key is not unique across them: %w", sc.table, ErrUnsupported)
+	}
 	rows, err := s.Pool.Query(ctx, `
-		SELECT a.attname, t.typname, format_type(a.atttypid, a.atttypmod)
-		FROM pg_attribute a JOIN pg_type t ON t.oid = a.atttypid
+		SELECT a.attname, t.typname, format_type(a.atttypid, a.atttypmod),
+		       CASE WHEN coll.collisdeterministic IS FALSE THEN coll.collname ELSE '' END
+		FROM pg_attribute a
+		JOIN pg_type t ON t.oid = a.atttypid
+		LEFT JOIN pg_collation coll ON coll.oid = a.attcollation
 		WHERE a.attrelid = $1 AND a.attnum > 0 AND NOT a.attisdropped
 		ORDER BY a.attname`, oid)
 	if err != nil {
 		return sc, err
 	}
 	sc.cols, err = pgx.CollectRows(rows, func(r pgx.CollectableRow) (c column, err error) {
-		return c, r.Scan(&c.name, &c.typ, &c.decl)
+		return c, r.Scan(&c.name, &c.typ, &c.decl, &c.nondeterministic)
 	})
 	if err != nil {
 		return sc, err
@@ -78,6 +95,10 @@ func loadSchema(ctx context.Context, s Side) (schema, error) {
 		sc.keys = append(sc.keys, k)
 	}
 	for _, c := range sc.cols {
+		if c.nondeterministic != "" {
+			return sc, fmt.Errorf("%s: column %s uses nondeterministic collation %q, under which different byte strings compare equal; tablediff compares exact bytes, so it would report equal values as changed: %w",
+				sc.table, c.name, c.nondeterministic, ErrUnsupported)
+		}
 		if _, err := encode(c); err != nil {
 			return sc, fmt.Errorf("%s: %w", sc.table, err)
 		}
@@ -89,16 +110,45 @@ func sameShape(a, b schema) error {
 	if a.encoding != b.encoding {
 		return fmt.Errorf("server encodings differ (%s vs %s), so equal text would hash differently: %w", a.encoding, b.encoding, ErrUnsupported)
 	}
-	same := func(x, y []column) bool {
-		return slices.EqualFunc(x, y, func(p, q column) bool { return p.name == q.name && p.decl == q.decl })
+	byName := func(cols []column) map[string]column {
+		m := map[string]column{}
+		for _, c := range cols {
+			m[c.name] = c
+		}
+		return m
 	}
-	if !same(a.keys, b.keys) {
-		return fmt.Errorf("primary keys differ: %v vs %v", a.keys, b.keys)
+	src, dst := byName(a.cols), byName(b.cols)
+	for _, c := range a.cols {
+		d, ok := dst[c.name]
+		switch {
+		case !ok:
+			return fmt.Errorf("column %s exists only on the source: %w", c.name, ErrUnsupported)
+		case c.decl != d.decl:
+			// Refused on purpose, even when the values would compare equal
+			// (numeric(18,2) 1.50 vs numeric 1.5): a conversion between the
+			// types can round or overflow, so a match here would not prove
+			// the two columns hold the same data. Make the types equal first.
+			return fmt.Errorf("column %s is %s on the source but %s on the target; tablediff will not compare columns of different declared types, because values converted between them can be rounded or truncated (numeric(18,2) keeps 2 decimals, numeric keeps all). Alter one side so the types match: %w",
+				c.name, c.decl, d.decl, ErrUnsupported)
+		}
 	}
-	if !same(a.cols, b.cols) {
-		return fmt.Errorf("columns differ: %v vs %v", a.cols, b.cols)
+	for _, c := range b.cols {
+		if _, ok := src[c.name]; !ok {
+			return fmt.Errorf("column %s exists only on the target: %w", c.name, ErrUnsupported)
+		}
+	}
+	if !slices.EqualFunc(a.keys, b.keys, func(p, q column) bool { return p.name == q.name }) {
+		return fmt.Errorf("primary keys differ: %v vs %v: %w", names(a.keys), names(b.keys), ErrUnsupported)
 	}
 	return nil
+}
+
+func names(cols []column) []string {
+	out := make([]string, len(cols))
+	for i, c := range cols {
+		out[i] = c.name
+	}
+	return out
 }
 
 // encode returns a text expression for one column that is equal on two

@@ -16,6 +16,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"math"
 	"slices"
 	"strings"
 	"sync"
@@ -51,7 +53,27 @@ type Options struct {
 	RecheckDelay time.Duration // pause before each re-read round
 }
 
+// Defaults are the settings the gate was tuned on. RecheckDelay is 0: on one
+// primary and its replica, set it to about 1s so replication lag has time to
+// close before a row is re-read.
 var Defaults = Options{Workers: 8, Factor: 16, Leaf: 1024, Rechecks: 3}
+
+// Validate reports the first setting that can't be used.
+func (o Options) Validate() error {
+	switch {
+	case o.Workers < 1 || o.Workers > math.MaxInt32:
+		return fmt.Errorf("workers must be between 1 and %d, got %d", math.MaxInt32, o.Workers)
+	case o.Factor < 2:
+		return fmt.Errorf("factor must be at least 2, got %d", o.Factor)
+	case o.Leaf < 1:
+		return fmt.Errorf("leaf must be at least 1, got %d", o.Leaf)
+	case o.Rechecks < 1:
+		return fmt.Errorf("rechecks must be at least 1, got %d", o.Rechecks)
+	case o.RecheckDelay < 0:
+		return fmt.Errorf("recheck-delay must not be negative, got %s", o.RecheckDelay)
+	}
+	return nil
+}
 
 // ErrUnsupported means the tables can't be compared correctly by this version.
 var ErrUnsupported = errors.New("unsupported")
@@ -64,8 +86,8 @@ type Side struct {
 
 // Tables returns the rows that differ between src and dst, sorted by key.
 func Tables(ctx context.Context, src, dst Side, opt Options) ([]Row, error) {
-	if opt.Workers < 1 || opt.Factor < 2 || opt.Leaf < 1 || opt.Rechecks < 1 {
-		return nil, fmt.Errorf("invalid options %+v", opt)
+	if err := opt.Validate(); err != nil {
+		return nil, err
 	}
 	ts, err := loadSchema(ctx, src)
 	if err != nil {
@@ -145,8 +167,17 @@ func (d *differ) check(ctx context.Context, g *errgroup.Group, r keyRange) error
 	if max(a.n, b.n) <= int64(d.opt.Leaf) {
 		return d.leaf(ctx, r)
 	}
-	// Split on the bigger side so every child shrinks; splitting on the
-	// smaller side could leave all of the bigger side's rows in one child.
+	// Why this terminates. Let n be the row count of the bigger side. Splitting
+	// on the bigger side's quantiles (see quantiles) leaves at most
+	// ceil(n/Factor) of its rows in every child, which is less than n because
+	// n > Leaf >= 1 and Factor >= 2. The smaller side has no such guarantee:
+	// all of its rows can land in one child, so that child may still have
+	// max(counts) = n. But there the old smaller side is now the bigger one, so
+	// the next level splits it, and after that level both sides are at most
+	// ceil(n/Factor). So within two levels the larger count drops by a factor of
+	// Factor, down to Leaf, where we stop splitting and compare rows. Splitting
+	// on the smaller side instead could leave every row of the bigger side in
+	// one child forever.
 	big, n := d.src, a.n
 	if b.n > a.n {
 		big, n = d.dst, b.n
@@ -215,22 +246,35 @@ func (d *differ) one(ctx context.Context, f func(context.Context) error) error {
 	return f(ctx)
 }
 
+// reverifyBatch is how many keys one re-read query carries. A table that is
+// almost entirely different (an empty target, a bad migration) has millions of
+// candidates, and one array parameter that size is hundreds of MB. A var so a
+// test can shrink it.
+var reverifyBatch = 10000
+
 // reverify re-reads every candidate row until it converges.
 func (d *differ) reverify(ctx context.Context) ([]Row, error) {
 	read := func(ctx context.Context, keys []string) (map[string]obs, error) {
-		cols := make([][]string, len(keys))
-		for i, k := range keys {
-			cols[i] = d.keys[k]
+		out := make(map[string]obs, len(keys))
+		for batch := range slices.Chunk(keys, reverifyBatch) {
+			cols := make([][]string, len(batch))
+			for i, k := range batch {
+				cols[i] = d.keys[k]
+			}
+			var a, b []keyHash
+			err := d.both(ctx, func(ctx context.Context) (err error) {
+				a, err = d.src.rowHashesFor(ctx, cols)
+				return err
+			}, func(ctx context.Context) (err error) {
+				b, err = d.dst.rowHashesFor(ctx, cols)
+				return err
+			})
+			if err != nil {
+				return nil, err
+			}
+			maps.Copy(out, merge(a, b).obs)
 		}
-		var a, b []keyHash
-		err := d.both(ctx, func(ctx context.Context) (err error) {
-			a, err = d.src.rowHashesFor(ctx, cols)
-			return err
-		}, func(ctx context.Context) (err error) {
-			b, err = d.dst.rowHashesFor(ctx, cols)
-			return err
-		})
-		return merge(a, b).obs, err
+		return out, nil
 	}
 	kinds, err := converge(ctx, d.obs, d.opt.Rechecks, d.opt.RecheckDelay, read)
 	if err != nil {
@@ -331,7 +375,18 @@ func (s queries) checksum(ctx context.Context, r keyRange) (checksum, error) {
 }
 
 // quantiles returns up to factor-1 keys that cut the range into pieces of
-// about n/factor rows each, in key order.
+// at most ceil(n/factor) rows each, in key order.
+//
+// The math. Number the n rows of the range 1..n in key order (row_number) and
+// let step = ceil(n/factor). The split keys are the rows numbered
+// step+1, 2*step+1, 3*step+1, ... (rn % step = 1, skipping rn = 1, which would
+// make an empty first child). Child j is [split j-1, split j), so it holds
+// rows (j-1)*step+1 .. j*step: exactly step rows. The last child holds what is
+// left, which is at most step too, because the last split k*step+1 is <= n,
+// so k = floor((n-1)/step) and n - k*step <= step. The number of splits is k,
+// and k <= (n-1)/step < n/step <= factor, so k <= factor-1 and there are at
+// most factor children. If step = 1 (n <= factor) the test rn % 1 = 1 is never
+// true, no split comes back, and the caller compares the range row by row.
 func (s queries) quantiles(ctx context.Context, r keyRange, n int64, factor int) ([][]string, error) {
 	where, args := s.q.rangeWhere(r)
 	step := (n + int64(factor) - 1) / int64(factor)

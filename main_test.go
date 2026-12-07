@@ -1,7 +1,9 @@
 package main
 
 import (
+	"context"
 	"io"
+	"strings"
 	"testing"
 
 	"github.com/Amag1n3/tablediff/internal/diff"
@@ -32,10 +34,10 @@ func TestParseArgsRejectsBadInput(t *testing.T) {
 }
 
 func TestRunExitCodes(t *testing.T) {
-	if got := run([]string{"-h"}, io.Discard, io.Discard); got != exitSame {
+	if got := run(context.Background(), []string{"-h"}, io.Discard, io.Discard); got != exitSame {
 		t.Errorf("-h: exit %d, want %d", got, exitSame)
 	}
-	if got := run(nil, io.Discard, io.Discard); got != exitError {
+	if got := run(context.Background(), nil, io.Discard, io.Discard); got != exitError {
 		t.Errorf("no args: exit %d, want %d", got, exitError)
 	}
 }
@@ -47,5 +49,36 @@ func TestParseArgsTuning(t *testing.T) {
 	}
 	if cfg.opt.Workers != 2 || cfg.opt.Leaf != 10 || cfg.opt.Factor != diff.Defaults.Factor {
 		t.Fatalf("got %+v", cfg.opt)
+	}
+}
+
+func TestParseArgsRejectsBadOptions(t *testing.T) {
+	for name, flags := range map[string][]string{
+		"zero workers":     {"-workers", "0"},
+		"workers overflow": {"-workers", "3000000000"},
+		"factor of one":    {"-factor", "1"},
+		"zero leaf":        {"-leaf", "0"},
+		"zero rechecks":    {"-rechecks", "0"},
+		"negative delay":   {"-recheck-delay", "-1s"},
+	} {
+		args := append(append([]string{"-table", "tx"}, flags...), "a", "b")
+		_, err := parseArgs(args, io.Discard)
+		if err == nil {
+			t.Errorf("%s: want error, got nil", name)
+		} else if strings.Contains(err.Error(), "MaxSize") {
+			t.Errorf("%s: got a pgx error, want a flag error: %v", name, err)
+		}
+	}
+}
+
+// Ctrl-C reaches the differ as a cancelled context; the CLI must stop with
+// the error exit code instead of carrying on.
+func TestRunStopsWhenCancelled(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	var stderr strings.Builder
+	got := run(ctx, []string{"-table", "tx", "postgres://127.0.0.1:1/x", "postgres://127.0.0.1:1/y"}, io.Discard, &stderr)
+	if got != exitError || !strings.Contains(stderr.String(), "context canceled") {
+		t.Fatalf("exit %d, stderr %q; want exit %d and \"context canceled\"", got, stderr.String(), exitError)
 	}
 }
