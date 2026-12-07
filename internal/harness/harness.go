@@ -119,6 +119,7 @@ type row struct {
 	tsn  string // timestamp literal
 	d    string // date literal
 	b    string // bytea as hex digits, no \x
+	bNil bool   // b is NULL
 	bp   string // bpchar, never ends in a space
 	vc   string // varchar
 	bl   bool
@@ -404,11 +405,14 @@ func (g *gen) count(rows int) int {
 func (g *gen) row() row {
 	r := row{key: g.key(), num: g.num(), f8: g.f8(), ts: g.ts(), txt: g.text(12),
 		f4: g.f4(), tsn: g.tsn(), d: g.date(), b: g.bytea(), bp: strings.TrimRight(g.text(4), " "), vc: g.text(10),
-		bl: g.r.IntN(2) == 0, i2: g.int(math.MaxInt16), i4: g.int(math.MaxInt32), i8: g.int(math.MaxInt64), u: g.uuid()}
-	switch g.r.IntN(3) {
+		bNil: g.r.IntN(8) == 0, bl: g.r.IntN(2) == 0, i2: g.int(math.MaxInt16), i4: g.int(math.MaxInt32), i8: g.int(math.MaxInt64), u: g.uuid()}
+	switch g.r.IntN(4) {
 	case 0: // NULL
 	case 1:
 		r.note = new(string)
+	case 2:
+		s := "~" // the NULL marker as text
+		r.note = &s
 	default:
 		s := g.text(6) + "x"
 		r.note = &s
@@ -474,8 +478,9 @@ func (g *gen) uuid() string {
 	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
 }
 
-// Letters whose order differs between "C" and ICU, plus a precomposed é.
-var alphabet = []string{"a", "A", "b", "B", "z", "Z", "é", "E", "ß", "ä", "0", " ", "-"}
+// Letters whose order differs between "C" and ICU, a precomposed é, and the
+// row encoding's separator, NULL marker, length delimiter and a digit.
+var alphabet = []string{"a", "A", "b", "B", "z", "Z", "é", "E", "ß", "ä", "0", " ", "-", ",", "~", ":", "1"}
 
 func (g *gen) text(maxLen int) string {
 	var sb strings.Builder
@@ -589,7 +594,7 @@ func (g *gen) int(max int64) int64 {
 // update changes one column to a value Postgres considers different, by the
 // smallest step that type allows.
 func (g *gen) update(r *row) {
-	switch g.r.IntN(16) {
+	switch g.r.IntN(17) {
 	case 0:
 		if strings.Contains(r.num, ".") {
 			r.num += "1"
@@ -638,7 +643,14 @@ func (g *gen) update(r *row) {
 			r.d = t.AddDate(0, 0, 1).Format(dateLayout)
 		}
 	case 7:
-		r.b += "00" // one more byte; from empty this is the first byte
+		switch {
+		case r.bNil:
+			r.bNil, r.b = false, "" // NULL -> empty
+		case r.b == "" && g.r.IntN(2) == 0:
+			r.bNil = true // empty -> NULL
+		default:
+			r.b += "00" // one more byte; from empty this is the first byte
+		}
 	case 8:
 		r.bp += "q"
 	case 9:
@@ -653,6 +665,12 @@ func (g *gen) update(r *row) {
 		r.i8 = stepInt(r.i8, math.MaxInt64)
 	case 14:
 		r.u = flipFirst(r.u)
+	case 15:
+		// i2 and i4 are adjacent in the encoding; move digits across the
+		// boundary so only the separator tells the rows apart.
+		if !shiftDigits(g, r) {
+			r.i2 = stepInt(r.i2, math.MaxInt16)
+		}
 	default:
 		if r.note == nil {
 			r.note = new(string) // NULL -> ''
@@ -660,6 +678,28 @@ func (g *gen) update(r *row) {
 			r.note = nil // '' or a word -> NULL
 		}
 	}
+}
+
+// shiftDigits re-splits i2||i4 at another point that still gives canonical
+// int2 and int4 literals.
+func shiftDigits(g *gen, r *row) bool {
+	a := strconv.FormatInt(r.i2, 10)
+	s := a + strconv.FormatInt(r.i4, 10)
+	var splits [][2]int64
+	for k := 1; k < len(s); k++ {
+		x, err1 := strconv.ParseInt(s[:k], 10, 16)
+		y, err2 := strconv.ParseInt(s[k:], 10, 32)
+		if k != len(a) && err1 == nil && err2 == nil &&
+			strconv.FormatInt(x, 10) == s[:k] && strconv.FormatInt(y, 10) == s[k:] {
+			splits = append(splits, [2]int64{x, y})
+		}
+	}
+	if len(splits) == 0 {
+		return false
+	}
+	p := splits[g.r.IntN(len(splits))]
+	r.i2, r.i4 = p[0], p[1]
+	return true
 }
 
 func stepInt(v, max int64) int64 {
@@ -701,8 +741,14 @@ func writeRow(w *bytes.Buffer, r row, f form, zone *time.Location) {
 	fields := append(slices.Clone(r.key), f.num, f8, r.ts.In(zone).Format("2006-01-02 15:04:05.999999-07:00"), r.txt,
 		f4, r.tsn, r.d, `\x`+r.b, r.bp+f.bpPad, r.vc, strconv.FormatBool(r.bl),
 		strconv.FormatInt(r.i2, 10), strconv.FormatInt(r.i4, 10), strconv.FormatInt(r.i8, 10), r.u)
+	for i := range fields {
+		fields[i] = copyEscape(fields[i])
+	}
+	if r.bNil {
+		fields[len(r.key)+7] = `\N`
+	}
 	for _, s := range fields {
-		w.WriteString(copyEscape(s))
+		w.WriteString(s)
 		w.WriteByte('\t')
 	}
 	if r.note == nil {
