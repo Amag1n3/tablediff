@@ -190,7 +190,8 @@ func TestReverifyInBatches(t *testing.T) {
 // Each pair of rows would hash the same if the joined encoding could be split
 // more than one way: text without its length prefix (1, 2), columns without
 // the separator (4; columns are joined in name order, so n and nb are
-// adjacent), or NULL without its marker (3, 5).
+// adjacent), or a non-text NULL without its marker (5). Case 3 (empty text vs
+// NULL) is a regression guard; the length prefix already separates it.
 func TestEncodingIsUnambiguous(t *testing.T) {
 	p, run := sameServer(t, "DROP TABLE IF EXISTS td_diff_ea, td_diff_eb")
 	cols := "(id bigint PRIMARY KEY, t1 text, t2 text, n numeric, nb bytea, b bytea)"
