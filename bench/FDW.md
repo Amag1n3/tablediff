@@ -17,7 +17,7 @@ SELECT DISTINCT id FROM ((TABLE bench_X EXCEPT TABLE b) UNION ALL (TABLE b EXCEP
 | big ID gap, 1,000 changed | 56.2 s (54.3–64.5) | 56.7 s (56.1–61.0) | 62.6 s (62.4–64.5) | 1.11 | 1.10 | 1138269875 | 18335119 | 0.0161 | 2 / 16 |
 | dense, 100,000 changed (1%) | 54.8 s (53.9–55.2) | 56.3 s (55.2–61.7) | 139.7 s (134.0–141.1) | 2.55 | 2.48 | 1110040888 | 650532414 | 0.586 | 2 / 16 |
 
-Medians (min–max) of 3 timed runs per tool and scenario. Each scenario starts with one warm-up per tool (run 0 in `fdw.sh`'s output, left out of the table). The tool order rotates each run. Then comes one more run of fdw and tablediff through the byte counter. Every row of [`results/fdw.tsv`](results/fdw.tsv), warm-ups and bytes runs included, comes from this one run. `fdw.sh` checks every run's set of differing keys, for both tools, against the rows `setup.sh` planted, and stops on any mismatch, so the two tools also agree key for key. All runs passed. B's tables are about 1.0 GB each on disk.
+The table is [`summarize-fdw.sh`](summarize-fdw.sh)'s output, with scenario names spelled out. Medians (min–max) of 3 timed runs per tool and scenario. Each scenario starts with one warm-up per tool (run 0 in `fdw.sh`'s output, left out of the table). The tool order rotates each run. Then comes one more run of fdw and tablediff through the byte counter. Every row of [`results/fdw.tsv`](results/fdw.tsv), warm-ups and bytes runs included, comes from this one run. `fdw.sh` checks every run's set of differing keys, for both tools, against the rows `setup.sh` planted, and stops on any mismatch, so the two tools also agree key for key. All runs passed. B's tables are about 1.0 GB each on disk.
 
 Read plainly:
 - **No diff:** tablediff is 5× faster and moves about 8 KB against 1.1 GB.
