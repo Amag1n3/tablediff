@@ -1,6 +1,6 @@
 # tablediff vs reladiff, 10M rows
 
-Run on 2026-12-07, 20:19–21:16 IST. Raw numbers: [`results/raw.tsv`](results/raw.tsv). Scripts: [`setup.sh`](setup.sh) builds the data, [`run.sh`](run.sh) times both tools, [`summarize.sh`](summarize.sh) makes the tables, including the ratio of medians.
+Run on 2026-12-07, 20:19–21:16 IST. Raw numbers: [`results/raw.tsv`](results/raw.tsv). Scripts: [`setup.sh`](setup.sh) builds the data, [`run.sh`](run.sh) times both tools, [`summarize.sh`](summarize.sh) makes the tables, including the ratio of medians. Each row of `raw.tsv`: tool, scenario, run (0 = warm-up), wall ms, differing keys. `diag.tsv` and `threads1.tsv` add the same interval on the monotonic clock and the 1-minute load average at the start of the run.
 
 ## Result
 
@@ -18,23 +18,29 @@ These numbers replace a first run of the same scripts earlier the same day (dens
 
 ## Why the two targets were missed
 
-These are measured, not guessed. Diagnostic runs below are **not** part of the result above.
+The diagnostics below were run after the result above, on the same box and data, and are **not** part of it. Raw numbers: [`results/rowcost.tsv`](results/rowcost.tsv) (3 runs per expression, [`rowcost.sh`](rowcost.sh)) and [`results/diag.tsv`](results/diag.tsv) (warm-up plus 3 runs per scenario, `run.sh` with `TOOLS=tablediff`). They point at causes but don't prove them; neither fix has been built and measured yet.
 
-**No diff (1.39×): the per-row encoding costs more than reladiff's md5.** With no differences, each tool runs one checksum over all 10M rows per side, and Postgres runs it with 2 parallel workers. The time is just the cost of hashing a row. Measured on one core (`max_parallel_workers_per_gather = 0`, 10M rows):
+**No diff (1.39×): less parallelism, and a dearer row hash.** With no differences, tablediff runs one checksum over all 10M rows per side, which Postgres runs with 2 parallel workers. reladiff starts by splitting the key range into 32 segments and checksums them over its 8 threads, so it keeps more cores busy. Per-row cost on one core (`max_parallel_workers_per_gather = 0`, 10M rows, median of 3):
 
 | expression | time |
 |---|---|
-| tablediff's canonical encoding (length-prefixed, NULL-marked) | 28.8 s |
-| reladiff-style `md5(concat(...))` | 19.6 s |
-| tablediff's canonical values inside one `row(...)::text` | 16.5 s |
-| the same values joined by `concat_ws` (not injective, shown for scale) | 10.9 s |
+| tablediff's encoding at `02bd273` (length-prefixed, NULL-marked) | 32.8 s |
+| reladiff 0.6.0's checksum, copied from its `-d` log on this table | 28.0 s |
+| tablediff's canonical values inside one `row(...)::text` | 18.5 s |
+| the same values joined by `concat_ws` (not injective, shown for scale) | 13.6 s |
 | `count(*)` only | 0.9 s |
 
-The canonical functions themselves (`trim_scale`, `extract(epoch)`) are not the main cost. The cost is building the length prefix: each value is computed twice (once for `octet_length`, once for the text), wrapped in a `CASE`, and joined with four concatenations per column. With 2 workers the numbers line up with the first full run: 9.0 s against 6.5 s.
+The row hash is 17% dearer than reladiff's, which explains part of the 39% gap; the rest is probably the parallelism. The canonical functions themselves (`trim_scale`, `extract(epoch)`) are not the main cost. Building the length prefix is: each value is computed twice (once for `octet_length`, once for the text), wrapped in a `CASE`, and joined with four concatenations per column. Cheaper encodings are a separate PR. So is splitting the first checksum across workers.
 
-Likely fix, as a separate PR: encode the row as `row(v1, v2, ...)::text` over the canonical text values. Record output quotes and escapes every value and writes NULL as an empty field and `''` as `""`, so it stays unambiguous. On one core that measured 16.5 s against 28.8 s, which would put no-diff under reladiff. It changes the hash format, so it needs the gate re-run.
+**Dense (1.13×): the default bisection shape does more full passes.** With 1% of rows changed and spread evenly, every range mismatches all the way down. Each level re-hashes every row and runs a `row_number()` scan to find split keys. By arithmetic (not instrumented), the defaults (`-factor 16 -leaf 1024`) checksum 4 levels (10M, 625k, 39k and 2.4k rows per range) before fetching 153-row leaves. reladiff's defaults (factor 32, download threshold 16,384) checksum 2 levels (10M and 312k) before fetching 9.8k-row segments. tablediff with reladiff's shape (`-factor 32 -leaf 16384`), median of 3:
 
-**Dense (1.13×): the default bisection shape does too many full passes.** With 1% of rows changed, every range mismatches all the way down. Each level re-hashes every row and also runs a `row_number()` scan to find split keys. The defaults (`-factor 16 -leaf 1024`) take about 5 levels to reach the leaves. reladiff's defaults (factor 32, download threshold 16,384) reach them in about 2. A single diagnostic run of tablediff with reladiff's shape (`-factor 32 -leaf 16384`) took **40.5 s** on dense and 41.0 s on gap. That one run is not a measured result, but it says the algorithm is not the problem; the defaults are. Changing the defaults is a design decision (bigger leaves move more hashes per range on sparse diffs), so this PR doesn't change them.
+| scenario | tablediff defaults (result above) | tablediff `-factor 32 -leaf 16384` |
+|---|---|---|
+| dense | 174.9 s | 46.5 s (45.8–46.7) |
+| gap | 62.0 s | 45.7 s (45.6–48.7) |
+| no diff | 10.3 s | 11.6 s (11.2–11.6) |
+
+Every run found the planted keys. That suggests the dense miss comes from the default shape and not the method. Changing the defaults is a design decision (bigger leaves move more hashes per range on sparse diffs), so this PR doesn't change them.
 
 ## Setup
 

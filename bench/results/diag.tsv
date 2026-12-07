@@ -1,0 +1,12 @@
+tablediff	nodiff	0	11931	0	11930	1.24
+tablediff	nodiff	1	11590	0	11590	2.26
+tablediff	nodiff	2	11168	0	11160	3.15
+tablediff	nodiff	3	11645	0	11640	3.66
+tablediff	gap	0	54655	1000	54660	4.28
+tablediff	gap	1	48683	1000	48690	11.68
+tablediff	gap	2	45575	1000	45570	14.71
+tablediff	gap	3	45671	1000	45680	16.71
+tablediff	dense	0	51598	100000	51590	16.64
+tablediff	dense	1	46700	100000	46700	18.96
+tablediff	dense	2	45777	100000	45780	17.21
+tablediff	dense	3	46454	100000	46450	16.63

@@ -24,5 +24,5 @@ echo "|---|---|"
 for sc in $(cut -f2 "$IN" | awk '!seen[$0]++'); do
   med() { awk -F'\t' -v t="$1" -v s="$sc" '$1==t && $2==s && $3>0 {print $4}' "$IN" | sort -n |
     awk '{ w[NR]=$1 } END { print (NR % 2) ? w[(NR+1)/2] : (w[NR/2] + w[NR/2+1]) / 2 }'; }
-  awk -v s="$sc" -v a="$(med tablediff)" -v b="$(med reladiff)" 'BEGIN { printf "| %s | %.3f |\n", s, a/b }'
+  awk -v s="$sc" -v a="$(med tablediff)" -v b="$(med reladiff)" 'BEGIN { if (b) printf "| %s | %.3f |\n", s, a/b }'
 done
