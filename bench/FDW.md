@@ -25,7 +25,18 @@ Read plainly:
 - **Dense:** fdw is 2.5× faster. tablediff moves 59% of fdw's bytes, so the byte advantage mostly goes away too. With 1% of rows changed and spread evenly, every 1,024-row leaf has about 10 changed rows, so every leaf mismatches. tablediff then fetches a (key, hash) pair for every row on both sides, plus the checksum and split-key passes above them.
 - **Raising `work_mem` made fdw slower, not faster.** At 2GB the planner switches from sort-based `SetOp` (spilling about 1.7 GB per sort at 4 MB) to in-memory `HashSetOp`, and on this box that is 17% slower on no diff and about the same on gap and dense (+1%, +3%). So the default 4 MB doesn't flatter tablediff here. The plans are in [`results/plans/`](results/plans/).
 
-The fdw times are for this baseline on loopback, where moving 1.1 GB is nearly free; they are not a floor for the fdw approach. Over a real network those bytes cost time; at 1 Gbit/s, 1.1 GB is about 9 s more, and at 100 Mbit/s about 90 s (arithmetic, not measured). tablediff's bytes barely change that on no-diff and gap, and add a comparable amount on dense.
+The fdw times are for this baseline on loopback, where moving 1.1 GB is nearly free; they are not a floor for the fdw approach. On a real network the bytes cost time. [`summarize-fdw.sh`](summarize-fdw.sh) adds the measured bytes at a few link speeds to the measured medians:
+
+| scenario | 10 Gbit/s fdw / td | 1 Gbit/s fdw / td | 100 Mbit/s fdw / td | tablediff faster below |
+|---|---|---|---|---|
+| no diff | 60 s / 11 s | 68 s / 11 s | 148 s / 11 s | always (faster on loopback) |
+| gap | 57 s / 63 s | 65 s / 63 s | 147 s / 64 s | 1400 Mbit/s |
+| dense | 56 s / 140 s | 64 s / 145 s | 144 s / 192 s | 43 Mbit/s |
+
+This is arithmetic, not a measurement, and it models bandwidth only:
+- It ignores round-trip time. tablediff makes many small queries (16 connections through the proxies on gap and dense, against fdw's 2), so latency would cost it more than it costs fdw, which streams. Nothing here measures that.
+- The bytes don't cross the same links. fdw's 1.1 GB crosses A↔B. tablediff's cross client↔A and client↔B. If the client sits next to one server, half of tablediff's bytes are local.
+- Adding transfer time to fdw's loopback time overstates fdw, because it streams and overlaps transfer with work. Read the crossover speeds as rough.
 
 **The 520 s run from the first version of this PR.** That earlier run had one tablediff dense run at 520 s against 136–140 s for the others, and nothing was logged that could explain it. `fdw.sh` now logs, per run, the start time, the same interval on the monotonic clock, the 1-minute load average, CPU steal, and CPU and IO pressure (last six columns of `fdw.tsv`). In this run the tablediff dense times are 134.0–141.1 s. No run's wall and monotonic times differ by more than 1 s, and steal stays under 2 s per run. So nothing reproduced it. My best guess is a box stall: this box gets paused, and its wall clock is stepped forward on resume. I saw that while waiting on other runs, but I didn't record it during that one. The tables use medians partly because of runs like it.
 
