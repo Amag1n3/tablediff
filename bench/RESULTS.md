@@ -8,7 +8,7 @@ Run on 2026-12-07, 20:19–21:16 IST. Raw numbers: [`results/raw.tsv`](results/r
 |---|---|---|---|---|---|
 | dense: 100,000 changed rows (1%) | 174.9 s (159.2–196.4) | 155.1 s (122.3–166.0) | 1.13 | td ≤ 0.95 × rd | **FAIL** |
 | no diff | 10.3 s (10.1–12.0) | 7.5 s (7.0–8.8) | 1.39 | td ≤ 1.2 × rd | **FAIL** |
-| big ID gap: 10^12 jump, 1,000 changed rows | 62.0 s (57.6–64.0) | 87.4 s (79.4–299.0) | 0.71 | none set | tablediff faster |
+| big ID gap: 10^12 jump, 1,000 changed rows | 62.0 s (57.6–64.0) | 87.4 s (79.4–299.0) | 0.71 | none set | tablediff faster (median of 5; per-run 0.72–0.75 apart from one outlier) |
 
 5 timed runs per tool and scenario, after one warm-up run each. Warm-ups are logged as run 0 in `raw.tsv` and left out of the table. The two tools alternate run by run, and which goes first flips each run. The cache is warm: the data (about 7.5 GB) fits in the OS page cache, and caches are not dropped between runs. Per-run ratios, tablediff/reladiff: dense 1.06–1.30, no diff 1.36–1.46, gap 0.72–0.75 apart from one run (0.19, the 299 s reladiff run). No per-run pair flips a verdict.
 
@@ -41,6 +41,10 @@ The row hash is 17% dearer than reladiff's, which explains part of the 39% gap; 
 | no diff | 10.3 s | 11.6 s (11.2–11.6) |
 
 Every run found the planted keys. That suggests the dense miss comes from the default shape and not the method. Changing the defaults is a design decision (bigger leaves move more hashes per range on sparse diffs), so this PR doesn't change them.
+
+## Why tablediff wins on the gap
+
+reladiff picks split points evenly in key *value*, not in rows (`split_space` via `TableSegment.choose_checkpoints` in reladiff 0.6.0). On `bench_gap` the keys run 1..5M and then 10^12+5M+1..10^12+10M. One verbose reladiff run (its first two levels are in [`results/reladiff-gap-verbose.log`](results/reladiff-gap-verbose.log)) shows its first 32-way split over 1..10^12+10^7: segment 1 holds the low 5M rows, segment 32 the high 5M, and segments 2–31 are empty. Then it splits those two again, 64 segments at the next level instead of 32. That is consistent with one extra checksum level over all 10M rows, compared with contiguous keys. tablediff splits at row quantiles (`row_number()`), so the gap doesn't change its passes. That's one logged run plus reading the code, not a timed breakdown.
 
 ## Setup
 
