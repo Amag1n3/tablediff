@@ -1,0 +1,38 @@
+QUERY PLAN
+HashAggregate  (cost=2787234.34..2787236.34 rows=200 width=8) (actual time=70878.357..70878.393 rows=0 loops=1)
+  Group Key: "*SELECT* 1".id
+  Batches: 1  Memory Usage: 40kB
+  Buffers: shared hit=28970 read=227442
+  CTE b
+    ->  Foreign Scan on bench_nodiff bench_nodiff_2  (cost=100.00..428308.04 rows=10000068 width=67) (actual time=26.504..18007.056 rows=10000000 loops=1)
+  ->  Append  (cost=0.00..2221425.37 rows=11000075 width=104) (actual time=70878.337..70878.363 rows=0 loops=1)
+        Buffers: shared hit=28970 read=227442
+        ->  Result  (cost=0.00..1128212.80 rows=10000068 width=104) (actual time=46566.361..46566.367 rows=0 loops=1)
+              Buffers: shared hit=14469 read=113737
+              ->  HashSetOp Except  (cost=0.00..1028212.12 rows=10000068 width=108) (actual time=46566.348..46566.353 rows=0 loops=1)
+                    Buffers: shared hit=14469 read=113737
+                    ->  Append  (cost=0.00..728210.08 rows=20000136 width=108) (actual time=0.246..27829.654 rows=20000000 loops=1)
+                          Buffers: shared hit=14469 read=113737
+                          ->  Subquery Scan on "*SELECT* 1"  (cost=0.00..328207.36 rows=10000068 width=71) (actual time=0.244..3071.829 rows=10000000 loops=1)
+                                Buffers: shared hit=14469 read=113737
+                                ->  Seq Scan on bench_nodiff  (cost=0.00..228206.68 rows=10000068 width=67) (actual time=0.237..1364.674 rows=10000000 loops=1)
+                                      Buffers: shared hit=14469 read=113737
+                          ->  Subquery Scan on "*SELECT* 2"  (cost=0.00..300002.04 rows=10000068 width=108) (actual time=26.528..22859.690 rows=10000000 loops=1)
+                                ->  CTE Scan on b  (cost=0.00..200001.36 rows=10000068 width=104) (actual time=26.522..21114.470 rows=10000000 loops=1)
+        ->  Result  (cost=0.00..1038212.19 rows=1000007 width=104) (actual time=24311.962..24311.976 rows=0 loops=1)
+              Buffers: shared hit=14501 read=113705
+              ->  HashSetOp Except  (cost=0.00..1028212.12 rows=1000007 width=108) (actual time=24311.953..24311.963 rows=0 loops=1)
+                    Buffers: shared hit=14501 read=113705
+                    ->  Append  (cost=0.00..728210.08 rows=20000136 width=108) (actual time=0.026..8001.448 rows=20000000 loops=1)
+                          Buffers: shared hit=14501 read=113705
+                          ->  Subquery Scan on "*SELECT* 3"  (cost=0.00..300002.04 rows=10000068 width=108) (actual time=0.021..3037.917 rows=10000000 loops=1)
+                                ->  CTE Scan on b b_1  (cost=0.00..200001.36 rows=10000068 width=104) (actual time=0.011..1468.392 rows=10000000 loops=1)
+                          ->  Subquery Scan on "*SELECT* 4"  (cost=0.00..328207.36 rows=10000068 width=71) (actual time=0.907..3115.415 rows=10000000 loops=1)
+                                Buffers: shared hit=14501 read=113705
+                                ->  Seq Scan on bench_nodiff bench_nodiff_1  (cost=0.00..228206.68 rows=10000068 width=67) (actual time=0.895..1462.397 rows=10000000 loops=1)
+                                      Buffers: shared hit=14501 read=113705
+Planning:
+  Buffers: shared hit=170
+Planning Time: 2.297 ms
+Execution Time: 71974.504 ms
+(36 rows)

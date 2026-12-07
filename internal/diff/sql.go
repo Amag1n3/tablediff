@@ -118,11 +118,12 @@ func sameShape(a, b schema) error {
 		return m
 	}
 	src, dst := byName(a.cols), byName(b.cols)
+	var onlySrc, onlyDst []string
 	for _, c := range a.cols {
 		d, ok := dst[c.name]
 		switch {
 		case !ok:
-			return fmt.Errorf("column %s exists only on the source: %w", c.name, ErrUnsupported)
+			onlySrc = append(onlySrc, c.name)
 		case c.decl != d.decl:
 			// Refused on purpose, even when the values would compare equal
 			// (numeric(18,2) 1.50 vs numeric 1.5): a conversion between the
@@ -134,8 +135,22 @@ func sameShape(a, b schema) error {
 	}
 	for _, c := range b.cols {
 		if _, ok := src[c.name]; !ok {
-			return fmt.Errorf("column %s exists only on the target: %w", c.name, ErrUnsupported)
+			onlyDst = append(onlyDst, c.name)
 		}
+	}
+	if len(onlySrc) > 0 || len(onlyDst) > 0 {
+		var parts []string
+		if len(onlySrc) > 0 {
+			parts = append(parts, fmt.Sprintf("%s only on the source", quotedColumns(onlySrc)))
+		}
+		if len(onlyDst) > 0 {
+			parts = append(parts, fmt.Sprintf("%s only on the target", quotedColumns(onlyDst)))
+		}
+		msg := strings.Join(parts, "; ")
+		if caseFoldOverlap(onlySrc, onlyDst) {
+			msg += " (column names are case-sensitive)"
+		}
+		return fmt.Errorf("%s: %w", msg, ErrUnsupported)
 	}
 	if !slices.EqualFunc(a.keys, b.keys, func(p, q column) bool { return p.name == q.name }) {
 		return fmt.Errorf("primary keys differ: %v vs %v: %w", names(a.keys), names(b.keys), ErrUnsupported)
@@ -149,6 +164,28 @@ func names(cols []column) []string {
 		out[i] = c.name
 	}
 	return out
+}
+
+func quotedColumns(names []string) string {
+	qs := make([]string, len(names))
+	for i, n := range names {
+		qs[i] = fmt.Sprintf("%q", n)
+	}
+	if len(names) == 1 {
+		return "column " + qs[0] + " exists"
+	}
+	return "columns " + strings.Join(qs, ", ") + " exist"
+}
+
+func caseFoldOverlap(a, b []string) bool {
+	for _, x := range a {
+		for _, y := range b {
+			if strings.EqualFold(x, y) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // Canonical text for each supported type: equal on two servers exactly when

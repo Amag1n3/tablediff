@@ -1,0 +1,18 @@
+application_name	psql		client
+DateStyle	ISO, MDY		configuration file
+default_text_search_config	pg_catalog.english		configuration file
+dynamic_shared_memory_type	posix		configuration file
+fsync	off		command line
+lc_messages	C.utf8		configuration file
+lc_monetary	C.utf8		configuration file
+lc_numeric	C.utf8		configuration file
+lc_time	C.utf8		configuration file
+listen_addresses	127.0.0.1		command line
+log_timezone	Asia/Kolkata		configuration file
+max_connections	100		configuration file
+max_wal_size	1024	MB	configuration file
+min_wal_size	80	MB	configuration file
+port	5481		command line
+shared_buffers	16384	8kB	configuration file
+TimeZone	Asia/Kolkata		command line
+unix_socket_directories	/tmp		command line

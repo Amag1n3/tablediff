@@ -1,10 +1,15 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"io"
+	"os"
+	"os/exec"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/Amag1n3/tablediff/internal/diff"
 )
@@ -80,5 +85,64 @@ func TestRunStopsWhenCancelled(t *testing.T) {
 	got := run(ctx, []string{"-table", "tx", "postgres://127.0.0.1:1/x", "postgres://127.0.0.1:1/y"}, io.Discard, &stderr)
 	if got != exitError || !strings.Contains(stderr.String(), "context canceled") {
 		t.Fatalf("exit %d, stderr %q; want exit %d and \"context canceled\"", got, stderr.String(), exitError)
+	}
+}
+
+// A second Ctrl-C must kill the process once shutdown has started, instead
+// of being swallowed by NotifyContext until run returns.
+func TestSecondSignalKillsAfterShutdownStarts(t *testing.T) {
+	if os.Getenv("TABLEDIFF_TEST_SIGNAL") == "1" {
+		w := os.NewFile(3, "sync")
+		ctx, stop := stopOnFirst(context.Background())
+		w.Write([]byte("ready\n"))
+		<-ctx.Done()
+		stop() // already called from stopOnFirst; wait until handlers are gone
+		w.Write([]byte("canceled\n"))
+		select {}
+	}
+
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(os.Args[0], "-test.run=^TestSecondSignalKillsAfterShutdownStarts$")
+	cmd.Env = append(os.Environ(), "TABLEDIFF_TEST_SIGNAL=1")
+	cmd.ExtraFiles = []*os.File{w}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	w.Close()
+	t.Cleanup(func() { cmd.Process.Kill() })
+
+	br := bufio.NewReader(r)
+	r.SetDeadline(time.Now().Add(5 * time.Second))
+	line, err := br.ReadString('\n')
+	if err != nil || strings.TrimSpace(line) != "ready" {
+		t.Fatalf("helper start: %q %v", line, err)
+	}
+	if err := cmd.Process.Signal(os.Interrupt); err != nil {
+		t.Fatal(err)
+	}
+	line, err = br.ReadString('\n')
+	if err != nil || strings.TrimSpace(line) != "canceled" {
+		t.Fatalf("after first SIGINT: %q %v", line, err)
+	}
+	if err := cmd.Process.Signal(os.Interrupt); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	select {
+	case err := <-done:
+		exit, ok := err.(*exec.ExitError)
+		if !ok {
+			t.Fatalf("got %v, want death by SIGINT", err)
+		}
+		st, ok := exit.Sys().(syscall.WaitStatus)
+		if !ok || !st.Signaled() || st.Signal() != os.Interrupt {
+			t.Fatalf("got %v, want signal interrupt", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for second SIGINT to kill helper")
 	}
 }
