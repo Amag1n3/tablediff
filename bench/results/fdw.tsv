@@ -1,0 +1,24 @@
+fdw	nodiff	time	1	48928	0	
+tablediff	nodiff	time	1	10105	0	
+fdw	nodiff	time	2	49947	0	
+tablediff	nodiff	time	2	9466	0	
+fdw	nodiff	time	3	50586	0	
+tablediff	nodiff	time	3	9450	0	
+fdw	gap	time	1	58632	1000	
+tablediff	gap	time	1	66986	1000	
+fdw	gap	time	2	58650	1000	
+tablediff	gap	time	2	62597	1000	
+fdw	gap	time	3	58285	1000	
+tablediff	gap	time	3	64710	1000	
+fdw	gap	bytes	1	57244	1000	1138269875
+tablediff	gap	bytes	1	62932	1000	18335437
+fdw	dense	time	1	55885	100000	
+tablediff	dense	time	1	520481	100000	
+fdw	dense	time	2	63781	100000	
+tablediff	dense	time	2	139875	100000	
+fdw	dense	time	3	54431	100000	
+tablediff	dense	time	3	136019	100000	
+fdw	dense	bytes	1	53988	100000	1110040888
+tablediff	dense	bytes	1	131997	100000	650528899
+fdw	nodiff	bytes	1	59531	0	1108251999
+tablediff	nodiff	bytes	1	12245	0	8437
