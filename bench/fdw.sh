@@ -24,6 +24,10 @@ PB_PORT=${PB_PORT:-5491}
 RUNS=${RUNS:-3}
 SCENARIOS=${SCENARIOS:-"nodiff gap dense"}
 OUT=${OUT:-bench/results/fdw.tsv}
+# fdw-wm is the same baseline with work_mem raised, so its sorts don't spill.
+FDW_WORK_MEM=${FDW_WORK_MEM:-2GB}
+PLANS=$(dirname "$OUT")/plans
+mkdir -p "$PLANS"
 mkdir -p "$(dirname "$OUT")"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
@@ -115,6 +119,7 @@ run() { # tool scenario a_port b_port fdw_schema -> prints "wall_ms box", sorted
   t0=$(ms)
   case $1 in
   fdw) psql "$(url "$3")" -qXAt -v ON_ERROR_STOP=1 -c "$(fdw_sql "$5" "bench_$2")" > "$tmp/out" ;;
+  fdw-wm) psql "$(url "$3")" -qXAt -v ON_ERROR_STOP=1 -c "SET work_mem = '$FDW_WORK_MEM'" -c "$(fdw_sql "$5" "bench_$2")" > "$tmp/out" ;;
   tablediff)
     "$TABLEDIFF" -table "bench_$2" "$(url "$3")" "$(url "$4")" > "$tmp/raw" 2> "$tmp/err" || [ $? -eq 1 ]
     cut -d' ' -f2 "$tmp/raw" > "$tmp/out"
@@ -138,18 +143,24 @@ check() { # tool scenario -> prints key count, or stops the run
 
 for sc in $SCENARIOS; do
   planted "$sc"
-  for tool in fdw tablediff; do
+  for tool in fdw fdw-wm tablediff; do
     read -r w box < <(run "$tool" "$sc" "$A_PORT" "$B_PORT" fdw_b)
     k=$(check "$tool" "$sc")
     echo "warmup $tool $sc ${w}ms keys=$k $box" >&2
   done
   for i in $(seq 1 "$RUNS"); do
-    for tool in fdw tablediff; do
+    for tool in fdw fdw-wm tablediff; do
       read -r w box < <(run "$tool" "$sc" "$A_PORT" "$B_PORT" fdw_b)
       k=$(check "$tool" "$sc")
       printf "%s\t%s\ttime\t%s\t%s\t%s\t\t%s\n" "$tool" "$sc" "$i" "$w" "$k" "${box// /$'\t'}" | tee -a "$OUT"
     done
   done
+  # The plans, at both work_mem settings. Not timed.
+  for wm in 4MB "$FDW_WORK_MEM"; do
+    psql "$A" -qXA -v ON_ERROR_STOP=1 -c "SET work_mem = '$wm'" \
+      -c "EXPLAIN (ANALYZE, BUFFERS) $(fdw_sql fdw_b "bench_$sc")" > "$PLANS/$sc-work_mem-$wm.txt"
+  done
+  # fdw-wm moves the same bytes as fdw, so it gets no bytes run.
   for tool in fdw tablediff; do
     start_proxy pa "$PA_PORT" "$A_PORT"
     start_proxy pb "$PB_PORT" "$B_PORT"

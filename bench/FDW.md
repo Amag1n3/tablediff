@@ -24,7 +24,7 @@ Read plainly:
 - **Gap:** fdw is faster on this box, by 10%. tablediff still moves 1.6% of the bytes.
 - **Dense:** fdw is 2.5× faster. tablediff moves 59% of fdw's bytes, so the byte advantage mostly goes away too. With 1% of rows changed and spread evenly, every 1,024-row leaf has about 10 changed rows, so every leaf mismatches. tablediff then fetches a (key, hash) pair for every row on both sides, plus the checksum and split-key passes above them.
 
-The fdw time is the floor for the fdw approach on loopback, where moving 1.1 GB is nearly free. Over a real network those bytes cost time; at 1 Gbit/s, 1.1 GB is about 9 s more, and at 100 Mbit/s about 90 s (arithmetic, not measured). tablediff's bytes barely change that on no-diff and gap, and add a comparable amount on dense.
+The fdw times are for this baseline on loopback, where moving 1.1 GB is nearly free; they are not a floor for the fdw approach. Over a real network those bytes cost time; at 1 Gbit/s, 1.1 GB is about 9 s more, and at 100 Mbit/s about 90 s (arithmetic, not measured). tablediff's bytes barely change that on no-diff and gap, and add a comparable amount on dense.
 
 The one 520 s tablediff dense run is kept in the spread. Its other runs took 136–140 s; I didn't find the cause. The median is used.
 
@@ -41,8 +41,9 @@ The figure is the sum over both proxies. Timed runs use direct connections, so t
 
 - `fetch_size 10000` on the foreign server, instead of the default 100, so the baseline doesn't pay for 100,000 round trips per table.
 - The foreign tables are `ANALYZE`d. Without statistics the planner assumes B has 640 rows and hashes all 10M of them in memory. In a first attempt that made one no-diff run take 48 s and the next 568 s. Those runs are not in the results; the log is not in this PR.
-- `MATERIALIZED`, so B's table is fetched once and not once per `EXCEPT`.
-- Everything else is default, including `work_mem` 4 MB. The two sorts spill to temp files on A (about 4 GB seen during a run).
+- `MATERIALIZED`, so B's table is fetched once and not once per `EXCEPT`. Since PG 12 a CTE used twice is materialized anyway; the keyword just makes it explicit.
+- `work_mem`: the `fdw` rows use the default 4 MB, and their sorts spill to temp files on A. The `fdw-wm` rows are the same query after `SET work_mem = '2GB'`. Both plans, with `EXPLAIN (ANALYZE, BUFFERS)`, are in [`results/plans/`](results/plans/).
+- The `ANALYZE` of the foreign tables runs once in `fdw.sh` setup. It is a precondition for the plan, and it isn't in the timed or byte-counted runs.
 - The fdw approach needs postgres_fdw installed on A (superuser), a network path from A to B, and temp disk on A. tablediff needs only a read connection to each side.
 
 ## What this does not check
