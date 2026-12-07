@@ -1,13 +1,13 @@
 # tablediff vs reladiff, 10M rows
 
-Run on 2026-12-07 (IST). Raw numbers: [`results/raw.tsv`](results/raw.tsv). Scripts: [`setup.sh`](setup.sh) builds the data, [`run.sh`](run.sh) times both tools, [`summarize.sh`](summarize.sh) makes the table.
+Run on 2026-12-07 (IST). Raw numbers: [`results/raw.tsv`](results/raw.tsv). Scripts: [`setup.sh`](setup.sh) builds the data, [`run.sh`](run.sh) times both tools, [`summarize.sh`](summarize.sh) makes the tables, including the ratio of medians.
 
 ## Result
 
 | scenario | tablediff median (min–max) | reladiff median (min–max) | ratio td/rd | target | verdict |
 |---|---|---|---|---|---|
 | dense: 100,000 changed rows (1%) | 129.8 s (122.4–151.0) | 107.3 s (102.6–115.6) | 1.21 | td ≤ 0.95 × rd | **FAIL** |
-| no diff | 9.0 s (8.8–9.4) | 6.5 s (6.4–6.8) | 1.38 | td ≤ 1.2 × rd | **FAIL** |
+| no diff | 9.0 s (8.8–9.4) | 6.5 s (6.4–6.8) | 1.39 | td ≤ 1.2 × rd | **FAIL** |
 | big ID gap: 10^12 jump, 1,000 changed rows | 57.7 s (52.3–61.0) | 76.5 s (71.6–146.3) | 0.75 | none set | tablediff faster |
 
 5 timed runs per tool and scenario, after one discarded warm-up run each. The two tools are interleaved run by run. Both tools found the same number of differing keys in every run: 0, 1,000 and 100,000. So they did comparable work.
@@ -16,7 +16,7 @@ Run on 2026-12-07 (IST). Raw numbers: [`results/raw.tsv`](results/raw.tsv). Scri
 
 These are measured, not guessed. Diagnostic runs below are **not** part of the result above.
 
-**No diff (1.38×): the per-row encoding costs more than reladiff's md5.** With no differences, each tool runs one checksum over all 10M rows per side, and Postgres runs it with 2 parallel workers. The time is just the cost of hashing a row. Measured on one core (`max_parallel_workers_per_gather = 0`, 10M rows):
+**No diff (1.39×): the per-row encoding costs more than reladiff's md5.** With no differences, each tool runs one checksum over all 10M rows per side, and Postgres runs it with 2 parallel workers. The time is just the cost of hashing a row. Measured on one core (`max_parallel_workers_per_gather = 0`, 10M rows):
 
 | expression | time |
 |---|---|
@@ -26,7 +26,7 @@ These are measured, not guessed. Diagnostic runs below are **not** part of the r
 | the same values joined by `concat_ws` (not injective, shown for scale) | 10.9 s |
 | `count(*)` only | 0.9 s |
 
-The canonical functions themselves (`trim_scale`, `extract(epoch)`) are not the main cost. The cost is building the length prefix: each value is computed twice (once for `octet_length`, once for the text), wrapped in a `CASE`, and joined with four concatenations per column. With 2 workers the numbers line up with the benchmark: 9.0 s against 6.4 s.
+The canonical functions themselves (`trim_scale`, `extract(epoch)`) are not the main cost. The cost is building the length prefix: each value is computed twice (once for `octet_length`, once for the text), wrapped in a `CASE`, and joined with four concatenations per column. With 2 workers the numbers line up with the benchmark: 9.0 s against 6.5 s.
 
 Likely fix, as a separate PR: encode the row as `row(v1, v2, ...)::text` over the canonical text values. Record output quotes and escapes every value and writes NULL as an empty field and `''` as `""`, so it stays unambiguous. On one core that measured 16.5 s against 28.8 s, which would put no-diff under reladiff. It changes the hash format, so it needs the gate re-run.
 
