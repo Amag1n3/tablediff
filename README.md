@@ -43,9 +43,25 @@ Each row is hashed to 64 bits (`hashtextextended` over a canonical encoding), an
 
 ## Live data and replicas
 
-The two databases are read without a shared snapshot. Every row that looks different is re-read from both sides until two reads in a row agree, up to `-rechecks` times. Rows that never settle are reported as `?` (unstable).
+tablediff targets live replicas: either side can change while it runs. The two databases are read without a shared snapshot, and each range is read once. **A row that changes after its range was read is not caught.** Only rows that already looked different when their range was read are re-read, by key, from both sides, until two reads in a row agree, up to `-rechecks` times. Rows that never settle are reported as `?` (unstable). Re-running the bisection on ranges that mismatched is planned for later; it would catch later changes inside those ranges, but not inside ranges whose checksum matched.
 
 `-recheck-delay` defaults to 0. When the target is a replica, use about `1s` (`-recheck-delay 1s`) so replication lag can close between reads.
+
+## Bisection shape
+
+`-factor` (default 16) is how many pieces a mismatched range is split into; `-leaf` (default 1024) is the row count at or below which a range is compared row by row. The defaults stay 16 and 1024.
+
+For runs inside one datacenter where you expect many differences, `-factor 32 -leaf 16384` is much faster on dense diffs. One session on 2026-12-08, 05:31–06:08 IST, tablediff built from main at `5a96625` (after the cheaper row encoding in #9), 10M rows on loopback, shapes interleaved, warm-up plus 5 timed runs each, bytes counted both ways through a proxy in front of each server:
+
+| scenario | defaults, time | 32/16384, time | defaults, bytes | 32/16384, bytes |
+|---|---|---|---|---|
+| dense, 100,000 changed | 104.2 s (93.9–658.3) | 26.8 s (25.9–27.0) | 650.5 MB | 606.7 MB |
+| gap, 1,000 changed | 38.1 s (37.6–39.4) | 23.4 s (22.7–23.7) | 18.3 MB | 643.2 MB |
+| no diff | 4.9 s (4.6–5.5) | 4.9 s (4.9–5.1) | 7.7 KB | 7.7 KB |
+
+Times are medians (min–max) of the timed runs. The dense default range reaches 658.3 s because of one run (dense, defaults, run 3) where wall time and monotonic time disagree by 100 s, a pause of the box; on the monotonic clock that run took 558.2 s. The median doesn't depend on it.
+
+The bigger shape trades bytes for time on sparse diffs: on gap it moves 35× the bytes (18.3 MB to 643.2 MB), because each mismatched leaf it fetches holds up to 16,384 rows instead of 1,024. Over a slow link that can cost more than the time it saves. On loopback the bytes are free.
 
 ## Go version
 
