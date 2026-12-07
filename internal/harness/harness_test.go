@@ -15,7 +15,10 @@ func TestOracleMatchesPlanted(t *testing.T) {
 	ctx := context.Background()
 	a, b := pgtest.Conns(t)
 	for _, k := range KeyKinds {
-		for seed := uint64(1); seed <= 8; seed++ {
+		// Tables are named by kind and seed, and go test runs packages in
+		// parallel against the same servers, so stay clear of the seeds
+		// internal/diff uses (1 and up).
+		for seed := uint64(1_000_001); seed <= 1_000_008; seed++ {
 			c := Case{Key: k, Seed: seed, Rows: 2000}
 			t.Run(c.String(), func(t *testing.T) {
 				p, err := Build(ctx, a, c)
@@ -51,7 +54,7 @@ func TestOracleMatchesPlanted(t *testing.T) {
 func TestBuildIsReproducible(t *testing.T) {
 	ctx := context.Background()
 	a, _ := pgtest.Conns(t)
-	c := Case{Key: KeyComposite, Seed: 42, Rows: 500}
+	c := Case{Key: KeyComposite, Seed: 1_000_042, Rows: 500}
 	p1, err := Build(ctx, a, c)
 	if err != nil {
 		t.Fatal(err)
