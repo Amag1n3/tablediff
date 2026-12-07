@@ -1,6 +1,6 @@
 # tablediff vs postgres_fdw + EXCEPT, 10M rows
 
-Run on 2026-12-07 (IST). Raw numbers: [`results/fdw.tsv`](results/fdw.tsv). Script: [`fdw.sh`](fdw.sh), byte counter: [`countproxy`](countproxy/main.go), table: [`summarize-fdw.sh`](summarize-fdw.sh). Same data, servers and box as the reladiff benchmark in #7; the data is built by [`setup.sh`](setup.sh).
+Run on 2026-12-07, 21:39–22:32 IST, as one `fdw.sh` run. Raw numbers: [`results/fdw.tsv`](results/fdw.tsv). Script: [`fdw.sh`](fdw.sh), byte counter: [`countproxy`](countproxy/main.go), table: [`summarize-fdw.sh`](summarize-fdw.sh). Same data, servers and box as the reladiff benchmark in #7; the data is built by [`setup.sh`](setup.sh).
 
 The baseline is what you would write by hand without a diff tool. Server A reads B's table through postgres_fdw and runs `EXCEPT` both ways:
 
@@ -11,22 +11,23 @@ SELECT DISTINCT id FROM ((TABLE bench_X EXCEPT TABLE b) UNION ALL (TABLE b EXCEP
 
 ## Result
 
-| scenario | fdw + EXCEPT: median (min–max) | tablediff: median (min–max) | time td/fdw | fdw bytes | tablediff bytes | bytes td/fdw |
-|---|---|---|---|---|---|---|
-| no diff | 49.9 s (48.9–50.6) | 9.5 s (9.4–10.1) | 0.19 | 1,108,251,999 | 8,437 | 0.0000076 |
-| big ID gap, 1,000 changed | 58.6 s (58.3–58.6) | 64.7 s (62.6–67.0) | 1.10 | 1,138,269,875 | 18,335,437 | 0.016 |
-| dense, 100,000 changed (1%) | 55.9 s (54.4–63.8) | 139.9 s (136.0–520.5) | 2.50 | 1,110,040,888 | 650,528,899 | 0.59 |
+| scenario | fdw, work_mem 4MB | fdw, work_mem 2GB | tablediff | td / fdw 4MB | td / fdw 2GB | fdw bytes | tablediff bytes | bytes td/fdw | connections fdw / td |
+|---|---|---|---|---|---|---|---|---|---|
+| no diff | 59.0 s (57.5–62.1) | 68.8 s (65.8–78.8) | 11.1 s (10.6–11.4) | 0.19 | 0.16 | 1108251999 | 8437 | 7.61e-06 | 2 / 2 |
+| big ID gap, 1,000 changed | 56.2 s (54.3–64.5) | 56.7 s (56.1–61.0) | 62.6 s (62.4–64.5) | 1.11 | 1.10 | 1138269875 | 18335119 | 0.0161 | 2 / 16 |
+| dense, 100,000 changed (1%) | 54.8 s (53.9–55.2) | 56.3 s (55.2–61.7) | 139.7 s (134.0–141.1) | 2.55 | 2.48 | 1110040888 | 650532414 | 0.586 | 2 / 16 |
 
-3 timed runs per tool and scenario after one discarded warm-up each, interleaved, then one more run of each through the byte counter. Both found the same number of differing keys in every run (0, 1,000, 100,000). `fdw.sh` checks every run's set of differing keys, for both tools, against the rows `setup.sh` planted, and stops on any mismatch, so the two tools also agree key for key. B's tables are about 1.0 GB each on disk.
+Medians (min–max) of 3 timed runs per tool and scenario. Each scenario starts with one warm-up per tool (run 0 in `fdw.sh`'s output, left out of the table). The tool order rotates each run. Then comes one more run of fdw and tablediff through the byte counter. Every row of [`results/fdw.tsv`](results/fdw.tsv), warm-ups and bytes runs included, comes from this one run. `fdw.sh` checks every run's set of differing keys, for both tools, against the rows `setup.sh` planted, and stops on any mismatch, so the two tools also agree key for key. All runs passed. B's tables are about 1.0 GB each on disk.
 
 Read plainly:
 - **No diff:** tablediff is 5× faster and moves about 8 KB against 1.1 GB.
 - **Gap:** fdw is faster on this box, by 10%. tablediff still moves 1.6% of the bytes.
 - **Dense:** fdw is 2.5× faster. tablediff moves 59% of fdw's bytes, so the byte advantage mostly goes away too. With 1% of rows changed and spread evenly, every 1,024-row leaf has about 10 changed rows, so every leaf mismatches. tablediff then fetches a (key, hash) pair for every row on both sides, plus the checksum and split-key passes above them.
+- **Raising `work_mem` made fdw slower, not faster.** At 2GB the planner switches from sort-based `SetOp` (spilling about 1.7 GB per sort at 4 MB) to in-memory `HashSetOp`, and on this box that is 17% slower on no diff and about the same on gap and dense (+1%, +3%). So the default 4 MB doesn't flatter tablediff here. The plans are in [`results/plans/`](results/plans/).
 
 The fdw times are for this baseline on loopback, where moving 1.1 GB is nearly free; they are not a floor for the fdw approach. Over a real network those bytes cost time; at 1 Gbit/s, 1.1 GB is about 9 s more, and at 100 Mbit/s about 90 s (arithmetic, not measured). tablediff's bytes barely change that on no-diff and gap, and add a comparable amount on dense.
 
-The one 520 s tablediff dense run is kept in the spread. Its other runs took 136–140 s; I didn't find the cause. The median is used.
+**The 520 s run from the first version of this PR.** That earlier run had one tablediff dense run at 520 s against 136–140 s for the others, and nothing was logged that could explain it. `fdw.sh` now logs, per run, the start time, the same interval on the monotonic clock, the 1-minute load average, CPU steal, and CPU and IO pressure (last six columns of `fdw.tsv`). In this run the tablediff dense times are 134.0–141.1 s. No run's wall and monotonic times differ by more than 1 s, and steal stays under 2 s per run. So nothing reproduced it. My best guess is a box stall: this box gets paused, and its wall clock is stepped forward on resume. I saw that while waiting on other runs, but I didn't record it during that one. The tables use medians partly because of runs like it.
 
 ## How bytes were measured
 
@@ -48,7 +49,7 @@ The figure is the sum over both proxies. Timed runs use direct connections, so t
 
 ## What this does not check
 
-- One run per tool for bytes. The counts depend only on the data and the algorithm, so they should repeat; the two nodiff fdw bytes runs I have both gave 1,108,251,999.
+- One run per tool and scenario for bytes. The counts depend only on the data and the algorithm, so they should repeat. Against the first version of this PR, fdw's bytes are identical in all three scenarios. tablediff's are identical on no diff and within 0.001% on gap and dense, where connection and query timing varies.
 
 ## Setup
 

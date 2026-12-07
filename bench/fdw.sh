@@ -10,8 +10,10 @@
 # planted, or the script stops; so the two tools also agree with each other.
 #
 # Appends to $OUT, one row per run:
-#   tool scenario kind run wall_ms keys bytes start mono_ms load1 steal_ms cpu_psi_ms io_psi_ms
-# The last five describe the box during the run (see sample).
+#   tool scenario kind run wall_ms keys bytes conns start mono_ms load1 steal_ms cpu_psi_ms io_psi_ms
+# kind is warmup (run 0), time or bytes. bytes and conns (TCP connections
+# through both proxies) are only on bytes rows. The last six columns describe
+# the box during the run (see sample).
 #
 # Needs the bench/setup.sh tables, superuser on A (for postgres_fdw), and
 # trust or .pgpass auth. All servers on 127.0.0.1, user and db postgres.
@@ -48,11 +50,11 @@ start_proxy() { # name listen target
   until grep -q listening "$tmp/$1.log" 2> /dev/null; do sleep 0.05; done
 }
 
-stop_proxy() { # name -> total bytes both ways
+stop_proxy() { # name -> "bytes_both_ways connections"
   kill -TERM "$(cat "$tmp/$1.pid")"
   # Called inside $(...), where wait can't see the proxy, so poll for its last line.
   until grep -q bytes_to_target "$tmp/$1.log"; do sleep 0.05; done
-  sed -nE 's/.*bytes_to_target=([0-9]+) bytes_from_target=([0-9]+).*/\1 \2/p' "$tmp/$1.log" | awk '{print $1 + $2}'
+  sed -nE 's/.*bytes_to_target=([0-9]+) bytes_from_target=([0-9]+) connections=([0-9]+).*/\1 \2 \3/p' "$tmp/$1.log" | awk '{print $1 + $2, $3}'
 }
 
 # Two foreign servers for B: direct for timing, through the proxy for bytes.
@@ -141,19 +143,24 @@ check() { # tool scenario -> prints key count, or stops the run
   wc -l < "$tmp/keys"
 }
 
+row() { # tool scenario kind run wall_ms keys bytes conns box...
+  local IFS=$'\t'
+  echo "$*" | tee -a "$OUT"
+}
+
 for sc in $SCENARIOS; do
   planted "$sc"
-  for tool in fdw fdw-wm tablediff; do
-    read -r w box < <(run "$tool" "$sc" "$A_PORT" "$B_PORT" fdw_b)
-    k=$(check "$tool" "$sc")
-    echo "warmup $tool $sc ${w}ms keys=$k $box" >&2
-  done
-  for i in $(seq 1 "$RUNS"); do
-    for tool in fdw fdw-wm tablediff; do
+  # Run 0 is the warm-up. The tool order rotates each run.
+  tools=(fdw fdw-wm tablediff)
+  for i in $(seq 0 "$RUNS"); do
+    kind=time; [ "$i" -gt 0 ] || kind=warmup
+    for tool in "${tools[@]}"; do
       read -r w box < <(run "$tool" "$sc" "$A_PORT" "$B_PORT" fdw_b)
       k=$(check "$tool" "$sc")
-      printf "%s\t%s\ttime\t%s\t%s\t%s\t\t%s\n" "$tool" "$sc" "$i" "$w" "$k" "${box// /$'\t'}" | tee -a "$OUT"
+      # shellcheck disable=SC2086 # box is several fields
+      row "$tool" "$sc" "$kind" "$i" "$w" "$k" "" "" $box
     done
+    tools=("${tools[@]:1}" "${tools[0]}")
   done
   # The plans, at both work_mem settings. Not timed.
   for wm in 4MB "$FDW_WORK_MEM"; do
@@ -166,8 +173,9 @@ for sc in $SCENARIOS; do
     start_proxy pb "$PB_PORT" "$B_PORT"
     read -r w box < <(run "$tool" "$sc" "$PA_PORT" "$PB_PORT" fdw_bp)
     k=$(check "$tool" "$sc")
-    ba=$(stop_proxy pa)
-    bb=$(stop_proxy pb)
-    printf "%s\t%s\tbytes\t1\t%s\t%s\t%s\t%s\n" "$tool" "$sc" "$w" "$k" "$((ba + bb))" "${box// /$'\t'}" | tee -a "$OUT"
+    read -r ba ca < <(stop_proxy pa)
+    read -r bb cb < <(stop_proxy pb)
+    # shellcheck disable=SC2086
+    row "$tool" "$sc" bytes 1 "$w" "$k" "$((ba + bb))" "$((ca + cb))" $box
   done
 done

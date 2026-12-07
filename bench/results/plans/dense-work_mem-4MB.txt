@@ -1,0 +1,50 @@
+QUERY PLAN
+HashAggregate  (cost=14711828.89..14711830.89 rows=200 width=8) (actual time=69388.130..69413.070 rows=100000 loops=1)
+  Group Key: "*SELECT* 1".id
+  Batches: 5  Memory Usage: 3905kB  Disk Usage: 3528kB
+  Buffers: shared hit=17021 read=239406, temp read=1377057 written=1378655
+  CTE b
+    ->  Foreign Scan on bench_dense bench_dense_2  (cost=100.00..429633.18 rows=9999806 width=67) (actual time=17.956..16448.523 rows=10000000 loops=1)
+  ->  Append  (cost=6639849.39..14144695.10 rows=11000049 width=104) (actual time=33654.765..69261.015 rows=200000 loops=1)
+        Buffers: shared hit=17021 read=239406, temp read=1376730 written=1377976
+        ->  Result  (cost=6639849.39..7089847.86 rows=10000068 width=104) (actual time=33654.763..43506.594 rows=100000 loops=1)
+              Buffers: shared hit=8502 read=119719, temp read=638472 written=738887
+              ->  SetOp Except  (cost=6639849.39..6989847.18 rows=10000068 width=108) (actual time=33654.759..43493.329 rows=100000 loops=1)
+                    Buffers: shared hit=8502 read=119719, temp read=638472 written=738887
+                    ->  Sort  (cost=6639849.39..6689849.07 rows=19999874 width=108) (actual time=33654.726..38773.559 rows=20000000 loops=1)
+                          Sort Key: "*SELECT* 1".id, "*SELECT* 1".account, "*SELECT* 1".amount, "*SELECT* 1".ts, "*SELECT* 1".status, "*SELECT* 1".note
+                          Sort Method: external merge  Disk: 1702632kB
+                          Buffers: shared hit=8502 read=119719, temp read=638472 written=738887
+                          ->  Append  (cost=0.00..728200.91 rows=19999874 width=108) (actual time=0.023..24881.550 rows=20000000 loops=1)
+                                Buffers: shared hit=8487 read=119719, temp written=99792
+                                ->  Subquery Scan on "*SELECT* 1"  (cost=0.00..328207.36 rows=10000068 width=71) (actual time=0.023..2486.506 rows=10000000 loops=1)
+                                      Buffers: shared hit=8487 read=119719
+                                      ->  Seq Scan on bench_dense  (cost=0.00..228206.68 rows=10000068 width=67) (actual time=0.019..1033.785 rows=10000000 loops=1)
+                                            Buffers: shared hit=8487 read=119719
+                                ->  Subquery Scan on "*SELECT* 2"  (cost=0.00..299994.18 rows=9999806 width=108) (actual time=17.968..20595.490 rows=10000000 loops=1)
+                                      Buffers: temp written=99792
+                                      ->  CTE Scan on b  (cost=0.00..199996.12 rows=9999806 width=104) (actual time=17.962..18977.274 rows=10000000 loops=1)
+                                            Buffers: temp written=99792
+        ->  Result  (cost=6639849.39..6999846.99 rows=999981 width=104) (actual time=16042.690..25733.042 rows=100000 loops=1)
+              Buffers: shared hit=8519 read=119687, temp read=738258 written=639089
+              ->  SetOp Except  (cost=6639849.39..6989847.18 rows=999981 width=108) (actual time=16042.683..25719.505 rows=100000 loops=1)
+                    Buffers: shared hit=8519 read=119687, temp read=738258 written=639089
+                    ->  Sort  (cost=6639849.39..6689849.07 rows=19999874 width=108) (actual time=16042.640..21074.476 rows=20000000 loops=1)
+                          Sort Key: "*SELECT* 3".id, "*SELECT* 3".account, "*SELECT* 3".amount, "*SELECT* 3".ts, "*SELECT* 3".status, "*SELECT* 3".note
+                          Sort Method: external merge  Disk: 1702600kB
+                          Buffers: shared hit=8519 read=119687, temp read=738258 written=639089
+                          ->  Append  (cost=0.00..728200.91 rows=19999874 width=108) (actual time=0.314..7552.011 rows=20000000 loops=1)
+                                Buffers: shared hit=8519 read=119687, temp read=99793 written=1
+                                ->  Subquery Scan on "*SELECT* 3"  (cost=0.00..299994.18 rows=9999806 width=108) (actual time=0.313..2960.112 rows=10000000 loops=1)
+                                      Buffers: temp read=99793 written=1
+                                      ->  CTE Scan on b b_1  (cost=0.00..199996.12 rows=9999806 width=104) (actual time=0.304..1514.366 rows=10000000 loops=1)
+                                            Buffers: temp read=99793 written=1
+                                ->  Subquery Scan on "*SELECT* 4"  (cost=0.00..328207.36 rows=10000068 width=71) (actual time=0.140..2857.940 rows=10000000 loops=1)
+                                      Buffers: shared hit=8519 read=119687
+                                      ->  Seq Scan on bench_dense bench_dense_1  (cost=0.00..228206.68 rows=10000068 width=67) (actual time=0.132..1394.065 rows=10000000 loops=1)
+                                            Buffers: shared hit=8519 read=119687
+Planning:
+  Buffers: shared hit=161 read=52
+Planning Time: 5.156 ms
+Execution Time: 69797.844 ms
+(48 rows)
