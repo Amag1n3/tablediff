@@ -6,9 +6,9 @@ Run on 2026-12-07, 20:19–21:16 IST. Raw numbers: [`results/raw.tsv`](results/r
 
 | scenario | tablediff median (min–max) | reladiff median (min–max) | ratio td/rd | target | verdict |
 |---|---|---|---|---|---|
-| dense: 100,000 changed rows (1%) | 174.9 s (159.2–196.4) | 155.1 s (122.3–166.0) | 1.13 | td ≤ 0.95 × rd | **FAIL** |
-| no diff | 10.3 s (10.1–12.0) | 7.5 s (7.0–8.8) | 1.39 | td ≤ 1.2 × rd | **FAIL** |
-| big ID gap: 10^12 jump, 1,000 changed rows | 62.0 s (57.6–64.0) | 87.4 s (79.4–299.0) | 0.71 | none set | tablediff faster (median of 5; per-run 0.72–0.75 apart from one outlier) |
+| dense: 100,000 changed rows (1%) | 174.9 s (159.2–196.4) | 155.1 s (122.3–166.0) | 1.127 | td ≤ 0.95 × rd | **FAIL** |
+| no diff | 10.3 s (10.1–12.0) | 7.5 s (7.0–8.8) | 1.385 | td ≤ 1.2 × rd | **FAIL** |
+| big ID gap: 10^12 jump, 1,000 changed rows | 62.0 s (57.6–64.0) | 87.4 s (79.4–299.0) | 0.709 | none set | tablediff faster (median of 5; per-run 0.72–0.75 apart from one outlier) |
 
 5 timed runs per tool and scenario, after one warm-up run each. Warm-ups are logged as run 0 in `raw.tsv` and left out of the table. The two tools alternate run by run, and which goes first flips each run. The cache is warm: the data (about 7.5 GB) fits in the OS page cache, and caches are not dropped between runs. Per-run ratios, tablediff/reladiff: dense 1.06–1.30, no diff 1.36–1.46, gap 0.72–0.75 apart from one run (0.19, the 299 s reladiff run). No per-run pair flips a verdict.
 
@@ -20,7 +20,7 @@ These numbers replace a first run of the same scripts earlier the same day (dens
 
 The diagnostics below were run after the result above, on the same box and data, and are **not** part of it. Raw numbers: [`results/rowcost.tsv`](results/rowcost.tsv) (3 runs per expression, [`rowcost.sh`](rowcost.sh)) and [`results/diag.tsv`](results/diag.tsv) (warm-up plus 3 runs per scenario, `run.sh` with `TOOLS=tablediff`). They point at causes but don't prove them; neither fix has been built and measured yet.
 
-**No diff (1.39×): less parallelism, and a dearer row hash.** With no differences, tablediff runs one checksum over all 10M rows per side, which Postgres runs with 2 parallel workers. reladiff starts by splitting the key range into 32 segments and checksums them over its 8 threads, so it keeps more cores busy. Per-row cost on one core (`max_parallel_workers_per_gather = 0`, 10M rows, median of 3):
+**No diff (1.385×): less parallelism, and a dearer row hash.** With no differences, tablediff runs one checksum over all 10M rows per side, which Postgres runs with 2 parallel workers. reladiff starts by splitting the key range into 32 segments and checksums them over its 8 threads, so it keeps more cores busy. Per-row cost on one core (`max_parallel_workers_per_gather = 0`, 10M rows, median of 3):
 
 | expression | time |
 |---|---|
@@ -30,9 +30,9 @@ The diagnostics below were run after the result above, on the same box and data,
 | the same values joined by `concat_ws` (not injective, shown for scale) | 13.6 s |
 | `count(*)` only | 0.9 s |
 
-The row hash is 17% dearer than reladiff's, which explains part of the 39% gap; the rest is probably the parallelism. The canonical functions themselves (`trim_scale`, `extract(epoch)`) are not the main cost. Building the length prefix is: each value is computed twice (once for `octet_length`, once for the text), wrapped in a `CASE`, and joined with four concatenations per column. Cheaper encodings are a separate PR. So is splitting the first checksum across workers.
+The row hash is 17% dearer than reladiff's, which explains part of the 38.5% gap; the rest is probably the parallelism. The canonical functions themselves (`trim_scale`, `extract(epoch)`) are not the main cost. Building the length prefix is: each value is computed twice (once for `octet_length`, once for the text), wrapped in a `CASE`, and joined with four concatenations per column. Cheaper encodings are a separate PR. So is splitting the first checksum across workers.
 
-**Dense (1.13×): the default bisection shape does more full passes.** With 1% of rows changed and spread evenly, every range mismatches all the way down. Each level re-hashes every row and runs a `row_number()` scan to find split keys. By arithmetic (not instrumented), the defaults (`-factor 16 -leaf 1024`) checksum 4 levels (10M, 625k, 39k and 2.4k rows per range) before fetching 153-row leaves. reladiff's defaults (factor 32, download threshold 16,384) checksum 2 levels (10M and 312k) before fetching 9.8k-row segments. tablediff with reladiff's shape (`-factor 32 -leaf 16384`), median of 3:
+**Dense (1.127×): the default bisection shape does more full passes.** With 1% of rows changed and spread evenly, every range mismatches all the way down. Each level re-hashes every row and runs a `row_number()` scan to find split keys. By arithmetic (not instrumented), the defaults (`-factor 16 -leaf 1024`) checksum 4 levels (10M, 625k, 39k and 2.4k rows per range) before fetching 153-row leaves. reladiff's defaults (factor 32, download threshold 16,384) checksum 2 levels (10M and 312k) before fetching 9.8k-row segments. tablediff with reladiff's shape (`-factor 32 -leaf 16384`), median of 3:
 
 | scenario | tablediff defaults (result above) | tablediff `-factor 32 -leaf 16384` |
 |---|---|---|
@@ -58,7 +58,7 @@ reladiff picks split points evenly in key *value*, not in rows (`split_space` vi
 - tablediff: `tablediff -table bench_X -workers 8 A B`, with default `-factor 16 -leaf 1024 -rechecks 3`.
 - reladiff: `PGTZ=UTC reladiff A bench_X B bench_X -k id -c account -c amount -c ts -c status -c note --threads 8`, with default bisection settings.
 - The two "8"s are not the same amount of concurrency. tablediff `-workers 8` keeps 8 range checks in flight and opens up to 8 connections per side. reladiff `--threads 8` runs 8 threads per database, with a connection pool of `threads × 2` (0.6.0 `__main__.py`). The box has 8 vCPUs shared by both servers (each running up to 2 parallel workers per query plus the leader) and the client. There's no sweep over thread counts.
-- One single-run data point at 1 thread each on no diff ([`results/threads1.tsv`](results/threads1.tsv), `THREADS=1 RUNS=1`): tablediff 11.2 s, reladiff 10.5 s (1.06). At 8 the ratio is 1.39, which fits the no-diff gap being partly about parallelism (see below).
+- One single-run data point at 1 thread each on no diff ([`results/threads1.tsv`](results/threads1.tsv), `THREADS=1 RUNS=1`): tablediff 11.2 s, reladiff 10.5 s (1.06). At 8 the ratio is 1.385, which fits the no-diff gap being partly about parallelism (see below).
 - The work isn't the same either. tablediff re-reads every candidate row by key until two reads agree (`-rechecks 3`, on by default), and reladiff has no such step. That costs tablediff time on dense (100,000 candidates) and nothing on no diff.
 - Wall time is measured around the whole process. Differing keys are the ids on tablediff's output lines and the distinct ids in reladiff's `+`/`-` lines; both sets must equal the planted ids.
 
