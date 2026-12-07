@@ -16,7 +16,7 @@ jobs:
         env:
           POSTGRES_PASSWORD: pw
           TZ: UTC
-          POSTGRES_INITDB_ARGS: --locale=C
+          POSTGRES_INITDB_ARGS: --locale=C --encoding=UTF8
         ports: ["5432:5432"]
         options: --health-cmd pg_isready --health-interval 2s --health-timeout 5s --health-retries 30
       pgb:
@@ -37,7 +37,7 @@ jobs:
           go-version-file: go.mod
       - name: postgres is up
         run: |
-          psql "$TABLEDIFF_PG_A" -Atc "select version(), current_setting('TimeZone')"
-          psql "$TABLEDIFF_PG_B" -Atc "select version(), current_setting('TimeZone')"
+          psql "$TABLEDIFF_PG_A" -Atc "select version(), current_setting('TimeZone'), current_setting('server_encoding')"
+          psql "$TABLEDIFF_PG_B" -Atc "select version(), current_setting('TimeZone'), current_setting('server_encoding')"
       - run: go vet ./...
       - run: go test -race ./...
