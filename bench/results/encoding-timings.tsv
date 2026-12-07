@@ -1,3 +1,4 @@
+binary	scenario	run	wall_ms	keys	mono_ms	load1
 old	nodiff	0	15769	0	15770	1.53
 new	nodiff	0	5800	0	5800	2.28
 new	nodiff	1	5868	0	5870	2.58
