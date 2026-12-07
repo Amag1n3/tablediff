@@ -55,17 +55,21 @@ Likely fix, as a separate PR: encode the row as `row(v1, v2, ...)::text` over th
 **Versions.**
 - tablediff at `02bd273` (main after #5), built with Go 1.27.3.
 - reladiff 0.6.0 with sqeleton 0.1.7 and psycopg2-binary 2.9.13 on Python 3.13.5.
-- PostgreSQL 16.9 (zonky embedded binaries) on both servers.
+- PostgreSQL 16.9 (zonky embedded binaries) on both servers, created by [`servers.sh`](servers.sh).
   - A: locale `C`, TimeZone UTC.
   - B: ICU `en`, TimeZone Asia/Kolkata.
   - Both: `shared_buffers` 128 MB, `work_mem` 4 MB, `max_parallel_workers_per_gather` 2, `fsync` off (both tools only read).
 
 ## Reproduce
 
+Needs PostgreSQL 16.9 binaries (any build; these runs used the zonky embedded-postgres-binaries 16.9 for linux-amd64), `psql`, Go 1.27, and Python 3.13.
+
 ```
+PGBIN=/path/to/pg16.9/bin DIR=/tmp/tablediff-bench bench/servers.sh   # A on 5480, B on 5481
+python3 -m venv /tmp/rd && /tmp/rd/bin/pip install reladiff==0.6.0 sqeleton==0.1.7 psycopg2-binary==2.9.13
 export A_URL=postgres://postgres@127.0.0.1:5480/postgres B_URL=postgres://postgres@127.0.0.1:5481/postgres
 bench/setup.sh                                   # ~2 min, ~7.5 GB across both servers
 go build -o /tmp/tablediff .
-TABLEDIFF=/tmp/tablediff RELADIFF=reladiff RUNS=5 bench/run.sh   # ~45 min
+TABLEDIFF=/tmp/tablediff RELADIFF=/tmp/rd/bin/reladiff RUNS=5 bench/run.sh   # ~45 min
 bench/summarize.sh
 ```
