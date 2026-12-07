@@ -24,6 +24,13 @@ trap 'rm -rf "$tmp"' EXIT
 url() { echo "postgres://postgres@127.0.0.1:$1/postgres?sslmode=disable"; }
 A=$(url "$A_PORT")
 
+# The settings each server ran with, other than defaults.
+for side in A B; do
+  port=A_PORT; [ $side = A ] || port=B_PORT
+  psql "$(url "${!port}")" -qXAt -F $'\t' -c "SELECT name, setting, unit, source FROM pg_settings WHERE source NOT IN ('default', 'override') ORDER BY name" \
+    > "$(dirname "$OUT")/settings-$side.tsv"
+done
+
 start_proxy() { # name listen target
   "$PROXY" -listen "127.0.0.1:$2" -target "127.0.0.1:$3" > "$tmp/$1.log" &
   echo $! > "$tmp/$1.pid"
