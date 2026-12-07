@@ -14,7 +14,7 @@ Run on 2026-12-07, 20:19–21:16 IST. Raw numbers: [`results/raw.tsv`](results/r
 
 Both tools found the same number of differing keys in every run: 0, 1,000 and 100,000. `run.sh` also checks every run's set of differing keys, for both tools, against the rows `setup.sh` planted (the same predicates, read back from A), and stops on any mismatch. Every run, warm-ups included, passed.
 
-These numbers replace a first run of the same scripts earlier the same day (dense 129.8 vs 107.3 s, 1.21; no diff 9.0 vs 6.5 s, 1.39; gap 57.7 vs 76.5 s, 0.75). The box was busier during this run (load average 10–15 on 8 vCPUs, including other users' processes), which is why both tools are slower. Every verdict is the same.
+These numbers replace a first run of the same scripts earlier the same day (dense 129.8 vs 107.3 s, 1.209; no diff 9.0 vs 6.5 s, 1.385; gap 57.7 vs 76.5 s, 0.754). Both tools were slower this time, but not evenly. On no diff both slowed by the same factor (1.146×), so the ratio stayed at 1.385. On dense reladiff slowed more (1.45× against tablediff's 1.35×), which is what moved that ratio from 1.209 to 1.127. On gap reladiff also slowed more (1.14× against 1.07×). The dense min–max ranges overlapped in this run (159.2–196.4 against 122.3–166.0) and didn't in the first. Every verdict is the same. This run didn't log load, so the reason for the slowdown isn't recorded.
 
 ## Why the two targets were missed
 
