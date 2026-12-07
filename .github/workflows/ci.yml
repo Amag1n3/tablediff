@@ -1,0 +1,43 @@
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    # Two clusters on purpose: tablediff compares across servers, and the
+    # second one differs in version, server time zone and default collation.
+    services:
+      pga:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: pw
+          TZ: UTC
+          POSTGRES_INITDB_ARGS: --locale=C --encoding=UTF8
+        ports: ["5432:5432"]
+        options: --health-cmd pg_isready --health-interval 2s --health-timeout 5s --health-retries 30
+      pgb:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: pw
+          TZ: Asia/Kolkata
+          POSTGRES_INITDB_ARGS: --locale-provider=icu --icu-locale=en
+        ports: ["5433:5432"]
+        options: --health-cmd pg_isready --health-interval 2s --health-timeout 5s --health-retries 30
+    env:
+      TABLEDIFF_PG_A: postgres://postgres:pw@localhost:5432/postgres?sslmode=disable
+      TABLEDIFF_PG_B: postgres://postgres:pw@localhost:5433/postgres?sslmode=disable
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - name: postgres is up
+        run: |
+          psql "$TABLEDIFF_PG_A" -Atc "select version(), current_setting('TimeZone'), current_setting('server_encoding')"
+          psql "$TABLEDIFF_PG_B" -Atc "select version(), current_setting('TimeZone'), current_setting('server_encoding')"
+      - run: go vet ./...
+      - run: go test -race ./...
