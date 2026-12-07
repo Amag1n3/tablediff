@@ -63,6 +63,10 @@ go test -race ./...
 
 `internal/harness` builds table pairs with planted differences and checks them against a `FULL OUTER JOIN` answer key. Each pair is reproducible from its key kind, seed and row count. `TestGate` in `internal/diff` scores the differ against it; run more seeds with `go test ./internal/diff -run TestGate -v -args -gate.seeds=300`.
 
+## Known limits
+
+Memory grows with the number of differing rows. A few million is fine; an empty or truncated target of around 10 million rows can take multiple gigabytes. The tool is aimed at drift, not at comparing a full reload.
+
 ## License
 
 Apache License 2.0. See [LICENSE](LICENSE).

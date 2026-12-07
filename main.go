@@ -35,10 +35,20 @@ type config struct {
 func main() {
 	// Cancelling the context makes pgx send a cancel request, so a Ctrl-C
 	// doesn't leave a long scan running on a production server.
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	ctx, stop := stopOnFirst(context.Background())
 	code := run(ctx, os.Args[1:], os.Stdout, os.Stderr)
 	stop()
 	os.Exit(code)
+}
+
+// stopOnFirst unregisters the SIGINT/SIGTERM handlers as soon as the first
+// signal arrives, so a second Ctrl-C uses Go's default and kills the process.
+// NotifyContext alone would keep swallowing signals until stop() ran after
+// run returned, and a hung pool.Close() would ignore Ctrl-C.
+func stopOnFirst(parent context.Context) (context.Context, context.CancelFunc) {
+	ctx, stop := signal.NotifyContext(parent, os.Interrupt, syscall.SIGTERM)
+	go func() { <-ctx.Done(); stop() }()
+	return ctx, stop
 }
 
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {

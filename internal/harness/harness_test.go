@@ -2,8 +2,12 @@ package harness
 
 import (
 	"context"
+	"errors"
 	"maps"
+	"os"
 	"testing"
+
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/Amag1n3/tablediff/internal/pgtest"
 )
@@ -126,6 +130,11 @@ func TestMirrorFailureLeavesSourceUsable(t *testing.T) {
 		`CREATE EVENT TRIGGER td_break_mirror ON ddl_command_end WHEN TAG IN ('CREATE TABLE') EXECUTE FUNCTION td_break_mirror()`,
 	} {
 		if _, err := b.Exec(ctx, stmt); err != nil {
+			// CREATE FUNCTION is allowed for ordinary roles; CREATE/DROP
+			// EVENT TRIGGER is not. Skip on any of these if we are not in CI.
+			if permissionDenied(err) && os.Getenv("CI") == "" {
+				t.Skip("needs superuser for event triggers")
+			}
 			t.Fatal(err)
 		}
 	}
@@ -145,4 +154,9 @@ func TestMirrorFailureLeavesSourceUsable(t *testing.T) {
 	if err := a.QueryRow(ctx, "SELECT 1").Scan(&one); err != nil {
 		t.Fatalf("source connection unusable after failed Mirror: %v", err)
 	}
+}
+
+func permissionDenied(err error) bool {
+	var pg *pgconn.PgError
+	return errors.As(err, &pg) && pg.Code == "42501"
 }
