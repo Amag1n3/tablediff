@@ -3,6 +3,7 @@ package diff
 import (
 	"context"
 	"errors"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -183,5 +184,100 @@ func TestReverifyInBatches(t *testing.T) {
 	}
 	if fp, missed, wrong, unstable := score(rows, truth); fp+missed+wrong+unstable != 0 {
 		t.Fatalf("batched re-read: fp=%d missed=%d wrongKind=%d unstable=%d of %d planted", fp, missed, wrong, unstable, len(truth))
+	}
+}
+
+// Each pair of rows would hash the same if the joined encoding could be split
+// more than one way: text without its length prefix (1, 2), columns without
+// the separator (4; columns are joined in name order, so n and nb are
+// adjacent), or a non-text NULL without its marker (5). Case 3 (empty text vs
+// NULL) is a regression guard; the length prefix already separates it.
+func TestEncodingIsUnambiguous(t *testing.T) {
+	p, run := sameServer(t, "DROP TABLE IF EXISTS td_diff_ea, td_diff_eb")
+	cols := "(id bigint PRIMARY KEY, t1 text, t2 text, n numeric, nb bytea, b bytea)"
+	run("DROP TABLE IF EXISTS td_diff_ea, td_diff_eb",
+		"CREATE TABLE td_diff_ea "+cols, "CREATE TABLE td_diff_eb "+cols,
+		`INSERT INTO td_diff_ea VALUES
+			(1, 'a,b', 'c', 1, NULL, NULL),
+			(2, NULL, 'x', 1, NULL, NULL),
+			(3, '', 'x', 1, NULL, NULL),
+			(4, 'x', 'y', 12, '\x34', NULL),
+			(5, 'x', 'y', 1, NULL, NULL)`,
+		`INSERT INTO td_diff_eb VALUES
+			(1, 'a', 'b,c', 1, NULL, NULL),
+			(2, '~', 'x', 1, NULL, NULL),
+			(3, NULL, 'x', 1, NULL, NULL),
+			(4, 'x', 'y', 1234, '', NULL),
+			(5, 'x', 'y', 1, NULL, '')`)
+	rows, err := Tables(context.Background(), Side{p, "td_diff_ea"}, Side{p, "td_diff_eb"}, Defaults)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 5 {
+		t.Fatalf("got %d differences, want all 5 rows: %v", len(rows), rows)
+	}
+}
+
+// Edge values for every separatorFree type. A type added to separatorFree
+// without an entry here fails the test, so it can't skip the check.
+var separatorFreeEdges = map[string][]string{
+	"int2":        {"'-32768'", "'32767'", "'0'"},
+	"int4":        {"'-2147483648'", "'2147483647'"},
+	"int8":        {"'-9223372036854775808'", "'9223372036854775807'"},
+	"bool":        {"true", "false"},
+	"uuid":        {"'00000000-0000-0000-0000-000000000000'", "'ffffffff-ffff-ffff-ffff-ffffffffffff'"},
+	"numeric":     {"'NaN'", "'Infinity'", "'-Infinity'", "'-0.000'", "'1e1000'", "'-1e-16383'", "'123.4500'"},
+	"float4":      {"'NaN'", "'Infinity'", "'-Infinity'", "'-0'", "'1.4e-45'", "'3.4028235e38'"},
+	"float8":      {"'NaN'", "'Infinity'", "'-Infinity'", "'-0'", "'5e-324'", "'1.7976931348623157e308'"},
+	"timestamptz": {"'infinity'", "'-infinity'", "'4713-01-01 00:00:00+00 BC'", "'294276-12-31 23:59:59.999999+00'"},
+	"timestamp":   {"'infinity'", "'-infinity'", "'4713-01-01 00:00:00 BC'", "'294276-12-31 23:59:59.999999'"},
+	"date":        {"'infinity'", "'-infinity'", "'4713-01-01 BC'", "'5874897-12-31'"},
+	"bytea":       {`'\x'`, `'\x00ff'`, `'\x2c7e3a'`},
+}
+
+// The joined row encoding is unambiguous only if no separatorFree type can
+// produce ',', '~' or ':' (see separatorFree). Check every one at its edges.
+func TestSeparatorFreeAlphabet(t *testing.T) {
+	p, _ := sameServer(t)
+	ok := regexp.MustCompile(`^[0-9A-Za-z.-]*$`)
+	for typ, f := range separatorFree {
+		if _, dup := lengthPrefixed[typ]; dup {
+			t.Errorf("%s is in both separatorFree and lengthPrefixed", typ)
+		}
+		edges := separatorFreeEdges[typ]
+		if len(edges) == 0 {
+			t.Errorf("%s is in separatorFree but has no edge values in separatorFreeEdges", typ)
+			continue
+		}
+		vals := make([]string, 0, len(edges)+1)
+		for _, e := range append(edges, "NULL") {
+			vals = append(vals, "("+e+"::"+typ+")")
+		}
+		q := "SELECT " + f(`"v"`) + " FROM (VALUES " + strings.Join(vals, ", ") + `) t("v")`
+		rows, err := p.Query(context.Background(), q)
+		if err != nil {
+			t.Fatalf("%s: %v", typ, err)
+		}
+		var got []*string
+		for rows.Next() {
+			var s *string
+			if err := rows.Scan(&s); err != nil {
+				t.Fatal(err)
+			}
+			got = append(got, s)
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatalf("%s: %v", typ, err)
+		}
+		for i, s := range got {
+			switch {
+			case i == len(edges) && s != nil:
+				t.Errorf("%s: NULL encodes as %q, want NULL (so it becomes '~')", typ, *s)
+			case i < len(edges) && s == nil:
+				t.Errorf("%s: %s encodes as NULL", typ, edges[i])
+			case i < len(edges) && !ok.MatchString(*s):
+				t.Errorf("%s: %s encodes as %q, outside [0-9A-Za-z.-]", typ, edges[i], *s)
+			}
+		}
 	}
 }

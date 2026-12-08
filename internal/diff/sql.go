@@ -188,31 +188,51 @@ func caseFoldOverlap(a, b []string) bool {
 	return false
 }
 
-// encode returns a text expression for one column that is equal on two
-// servers exactly when Postgres considers the values equal, whatever each
-// session's TimeZone, DateStyle or extra_float_digits. row::text would
-// render through all of those settings.
+// Canonical text for each supported type: equal on two servers exactly when
+// Postgres considers the values equal, whatever each session's TimeZone,
+// DateStyle or extra_float_digits. row::text would render through all of
+// those settings.
+//
+// newSQL joins the columns with ',' and maps NULL to '~'. A type goes in
+// separatorFree only if its canonical text is always drawn from
+// [0-9A-Za-z.-] (TestSeparatorFreeAlphabet checks each one); anything else
+// goes in lengthPrefixed. With the column types fixed by sameShape, the
+// joined string then parses back one way.
+var (
+	asText = func(q string) string { return q + "::text" }
+
+	lengthPrefixed = map[string]func(string) string{
+		"text": asText, "varchar": asText,
+		"bpchar": asText, // drops trailing blanks, as bpchar's = does
+	}
+
+	separatorFree = map[string]func(string) string{
+		"int2": asText, "int4": asText, "int8": asText, "bool": asText, "uuid": asText,
+		"numeric": func(q string) string { return "trim_scale(" + q + ")::text" }, // 1.0 = 1.00
+		// Exact bits, except that 0 = -0 and every NaN = NaN in Postgres.
+		"float4": floatBits, "float8": floatBits,
+		// numeric, microsecond-exact, zone-free
+		"timestamptz": epoch, "timestamp": epoch, "date": epoch,
+		"bytea": func(q string) string { return "encode(" + q + ", 'hex')" },
+	}
+)
+
+func floatBits(q string) string {
+	return fmt.Sprintf("CASE WHEN %[1]s = 0 THEN '0' WHEN %[1]s = 'NaN' THEN 'NaN' ELSE encode(float8send(%[1]s::float8), 'hex') END", q)
+}
+
+func epoch(q string) string { return "extract(epoch FROM " + q + ")::text" }
+
+// encode returns the expression for one column's part of the row hash.
 func encode(c column) (string, error) {
 	q := pgx.Identifier{c.name}.Sanitize()
-	var v string
-	switch c.typ {
-	case "int2", "int4", "int8", "bool", "uuid", "text", "varchar", "bpchar":
-		v = q + "::text"
-	case "numeric":
-		v = "trim_scale(" + q + ")::text" // 1.0 = 1.00
-	case "float4", "float8":
-		// Exact bits, except that 0 = -0 and every NaN = NaN in Postgres.
-		v = fmt.Sprintf("CASE WHEN %[1]s = 0 THEN '0' WHEN %[1]s = 'NaN' THEN 'NaN' ELSE encode(float8send(%[1]s::float8), 'hex') END", q)
-	case "timestamptz", "timestamp", "date":
-		v = "extract(epoch FROM " + q + ")::text" // numeric, microsecond-exact, zone-free
-	case "bytea":
-		v = "encode(" + q + ", 'hex')"
-	default:
-		return "", fmt.Errorf("column %s has type %s: %w", c.name, c.decl, ErrUnsupported)
+	if f, ok := separatorFree[c.typ]; ok {
+		return "coalesce(" + f(q) + ", '~')", nil
 	}
-	// Length-prefix each value so the concatenation can't be ambiguous, and
-	// mark NULL apart from ''.
-	return fmt.Sprintf("CASE WHEN %[1]s IS NULL THEN 'N' ELSE 'V' || octet_length(%[2]s) || ':' || %[2]s END", q, v), nil
+	if f, ok := lengthPrefixed[c.typ]; ok {
+		return fmt.Sprintf("coalesce(octet_length(%[1]s) || ':' || %[1]s, '~')", f(q)), nil
+	}
+	return "", fmt.Errorf("column %s has type %s: %w", c.name, c.decl, ErrUnsupported)
 }
 
 // sqlText holds the SQL fragments for one side, built once.
@@ -238,7 +258,7 @@ func newSQL(sc schema) sqlText {
 	}
 	s.keyList, s.keyText = strings.Join(list, ", "), strings.Join(txt, ", ")
 	// COLLATE "C" so a nondeterministic column collation can't change the hash.
-	s.rowHash = "hashtextextended((" + strings.Join(enc, " || ") + `) COLLATE "C", 0)`
+	s.rowHash = "hashtextextended((" + strings.Join(enc, " || ',' || ") + `) COLLATE "C", 0)`
 	return s
 }
 
