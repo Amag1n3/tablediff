@@ -16,6 +16,31 @@ Both tools found the same number of differing keys in every run: 0, 1,000 and 10
 
 These numbers replace a first run of the same scripts earlier the same day (dense 129.8 vs 107.3 s, 1.209; no diff 9.0 vs 6.5 s, 1.385; gap 57.7 vs 76.5 s, 0.754). Both tools were slower this time, but not evenly. On no diff both slowed by the same factor (1.146×), so the ratio stayed at 1.385. On dense reladiff slowed more (1.45× against tablediff's 1.35×), which is what moved that ratio from 1.209 to 1.127. On gap reladiff also slowed more (1.14× against 1.07×). The dense min–max ranges overlapped in this run (159.2–196.4 against 122.3–166.0) and didn't in the first. Every verdict is the same. This run didn't log load, so the reason for the slowdown isn't recorded.
 
+## Same-session rerun on 2da0216 (cheaper row encoding)
+
+Run on 2026-12-08, 03:27–04:07 IST, with tablediff built at `2da0216` (the #9 head, now on main). Raw numbers: [`results/reladiff-rerun.tsv`](results/reladiff-rerun.tsv). Script: [`reladiff-rerun.sh`](reladiff-rerun.sh); table: [`summarize-reladiff-rerun.sh`](summarize-reladiff-rerun.sh). The table above stays as the #7 result, on the old encoding at `02bd273`.
+
+**Method.** Same data, servers, box and tool settings as above. Timing follows the #7 method: one warm-up per tool and scenario (run 0, left out), then 5 timed runs; the tools alternate, and which goes first flips each run. reladiff 0.6.0 runs with `PGTZ=UTC`. Every run's set of differing keys, for both tools, was checked against the planted rows, and every run passed. Wall and monotonic time never differed by more than 1 s. After each scenario's timed runs, one run per tool went through [`countproxy`](countproxy/main.go) in front of both servers, counting every byte both ways (the #8 method).
+
+| scenario | tablediff median (min–max) | reladiff median (min–max) | ratio td/rd | target | verdict | tablediff bytes | reladiff bytes |
+|---|---|---|---|---|---|---|---|
+| dense: 100,000 changed rows (1%) | 95.9 s (91.2–102.0) | 104.0 s (102.3–107.7) | 0.922 | td ≤ 0.95 × rd | **PASS** | 650.5 MB | 2,298.6 MB |
+| no diff | 5.2 s (5.0–5.4) | 7.2 s (7.0–8.9) | 0.722 | td ≤ 1.2 × rd | **PASS** | 7.7 KB | 65.0 KB |
+| big ID gap: 10^12 jump, 1,000 changed rows | 41.2 s (40.0–121.2) | 81.1 s (76.2–83.3) | 0.508 | none set | tablediff faster | 18.3 MB | 237.1 MB |
+
+Per-run ratios, tablediff/reladiff, timed runs: dense 0.88–0.95, no diff 0.58–0.76, gap 0.51–0.53 apart from one run (1.46).
+
+- **The dense margin is thin.** 0.922 against a target of 0.95, and one timed pair is at 0.95.
+- **One unexplained outlier.** tablediff took 121.2 s in gap run 1 (03:32 IST); its other gap runs were 40.0–42.6 s. Wall and monotonic time agree for that run, so it isn't a clock step, and the 1-minute load at its start was 6.79. The cause isn't established. It stays in the spread; the median of 5 doesn't depend on it.
+- load1 at the start of a run ranged from 0.77 to 16.82.
+
+```
+git worktree add /tmp/td-2da0216 2da0216 && go build -C /tmp/td-2da0216 -o /tmp/tablediff .
+go build -o /tmp/countproxy ./bench/countproxy
+OUT=/tmp/reladiff-rerun.tsv TABLEDIFF=/tmp/tablediff RELADIFF=/tmp/rd/bin/reladiff PROXY=/tmp/countproxy RUNS=5 bench/reladiff-rerun.sh
+bench/summarize-reladiff-rerun.sh /tmp/reladiff-rerun.tsv
+```
+
 ## Why the two targets were missed
 
 The diagnostics below were run after the result above, on the same box and data, and are **not** part of it. Raw numbers: [`results/rowcost.tsv`](results/rowcost.tsv) (3 runs per expression, [`rowcost.sh`](rowcost.sh)) and [`results/diag.tsv`](results/diag.tsv) (warm-up plus 3 runs per scenario, `run.sh` with `TOOLS=tablediff`). They point at causes but don't prove them; neither fix has been built and measured yet.
