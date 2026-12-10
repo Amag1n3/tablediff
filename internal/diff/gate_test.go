@@ -18,6 +18,7 @@ import (
 var (
 	gateSeeds = flag.Int("gate.seeds", 3, "seeds per key kind in TestGate")
 	gateFirst = flag.Uint64("gate.first", 1, "first seed in TestGate")
+	gateNoRR  = flag.Bool("gate.no-range-recheck", false, "run TestGate with -no-range-recheck")
 )
 
 // Session settings that change how values render as text. The encoding must
@@ -33,6 +34,7 @@ func rowsFor(seed uint64) int { return []int{100, 1500, 8000, 40000}[seed%4] }
 
 func optionsFor(seed uint64) Options {
 	o := Defaults
+	o.NoRangeRecheck = *gateNoRR
 	o.Leaf = []int{8, 64, 1024}[seed%3]
 	o.Factor = []int{2, 4, 16}[seed/3%3]
 	return o
