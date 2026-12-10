@@ -118,7 +118,8 @@ func parseArgs(args []string, stderr io.Writer) (config, error) {
 	fs.IntVar(&cfg.opt.Workers, "workers", cfg.opt.Workers, "range checks in flight; also connections per side")
 	fs.IntVar(&cfg.opt.Factor, "factor", cfg.opt.Factor, "pieces per split of a mismatched range")
 	fs.IntVar(&cfg.opt.Leaf, "leaf", cfg.opt.Leaf, "row count at which a range is compared row by row")
-	fs.IntVar(&cfg.opt.Rechecks, "rechecks", cfg.opt.Rechecks, "re-reads of a differing row before it is reported as unstable")
+	fs.IntVar(&cfg.opt.Rechecks, "rechecks", cfg.opt.Rechecks, "re-reads of a differing row before it is reported as unstable; by default the first is a second pass over mismatched ranges")
+	fs.BoolVar(&cfg.opt.NoRangeRecheck, "no-range-recheck", cfg.opt.NoRangeRecheck, "skip the second pass over mismatched ranges; all -rechecks re-reads are by key, for rows already flagged in the first pass")
 	fs.DurationVar(&cfg.opt.RecheckDelay, "recheck-delay", cfg.opt.RecheckDelay, "pause before each re-read round; use about 1s when the target is a replica")
 	if err := fs.Parse(args); err != nil {
 		return config{}, err

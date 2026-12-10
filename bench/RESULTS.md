@@ -41,6 +41,20 @@ OUT=/tmp/reladiff-rerun.tsv TABLEDIFF=/tmp/tablediff RELADIFF=/tmp/rd/bin/reladi
 bench/summarize-reladiff-rerun.sh /tmp/reladiff-rerun.tsv
 ```
 
+## Range rechecks, both modes, dense (2026-12-10)
+
+Dense only (10M rows, 100,000 changed). tablediff at `92b9e57` (the code of this PR; later commits are docs only), in two modes: default (range rechecks on) and `-no-range-recheck`. reladiff 0.6.0 with `PGTZ=UTC`. Box clock 14:14–14:40. Raw numbers: [`results/range-recheck-dense.tsv`](results/range-recheck-dense.tsv). One warm-up per mode (order: default, flag, reladiff), then 5 timed runs, interleaved. The order of the timed runs was: run 1 flag, reladiff, default; run 2 reladiff, default, flag; runs 3 and 4 both default, flag, reladiff; run 5 flag, reladiff, default. Runs 4 and 5 were appended by a second invocation that restarted the order at default, so default ran first in 2 of the 5 timed runs and reladiff in none. Every run's key set matched the 100,000 planted rows. Ratios are from raw millisecond medians. One reladiff run had wall 124.1 s against monotonic 110.1 s (a box pause); it is kept, and the median of 5 doesn't depend on it. One flag run, 61.5 s, has no clock pause and is kept as an outlier.
+
+| mode | median (min–max) | ratio to reladiff | dense target td ≤ 0.95 × rd |
+|---|---|---|---|
+| tablediff default (range rechecks on) | 85.7 s (84.2–93.7) | 0.813 | not reliable, see below |
+| tablediff `-no-range-recheck` | 46.4 s (41.4–61.5) | 0.441 | **PASS** |
+| reladiff 0.6.0 | 105.4 s (94.3–124.1) | 1 | |
+
+**Two sessions for the default.** In an earlier clean run the default took 80.08 s (median of 3, box clock 13:21–13:29), and reladiff took 80.05 s in the #12 same-session run (median of 5). Those two figures are from different sessions, so the ratio of about 1.00 compares sessions. In the 2026-12-10 run above, the default was 85.7 s against reladiff's 105.4 s in the same session, 0.813. So the default runs at about 0.8–1.0x reladiff depending on the session and does not reliably meet the 0.95 target. `-no-range-recheck` is the mode that meets it (0.441).
+
+Default / `-no-range-recheck` = 1.845: the second pass costs about 85% on dense, where almost every leaf mismatches. The flag gives up the second pass's check of rows that changed inside mismatched ranges after they were read.
+
 ## Why the two targets were missed
 
 The diagnostics below were run after the result above, on the same box and data, and are **not** part of it. Raw numbers: [`results/rowcost.tsv`](results/rowcost.tsv) (3 runs per expression, [`rowcost.sh`](rowcost.sh)) and [`results/diag.tsv`](results/diag.tsv) (warm-up plus 3 runs per scenario, `run.sh` with `TOOLS=tablediff`). They point at causes but don't prove them; neither fix has been built and measured yet.

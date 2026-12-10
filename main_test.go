@@ -146,3 +146,20 @@ func TestSecondSignalKillsAfterShutdownStarts(t *testing.T) {
 		t.Fatal("timed out waiting for second SIGINT to kill helper")
 	}
 }
+
+func TestParseArgsNoRangeRecheck(t *testing.T) {
+	cfg, err := parseArgs([]string{"-table", "tx", "a", "b"}, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.opt.NoRangeRecheck {
+		t.Error("range rechecks should be on by default")
+	}
+	cfg, err = parseArgs([]string{"-table", "tx", "-no-range-recheck", "a", "b"}, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.opt.NoRangeRecheck {
+		t.Error("-no-range-recheck did not reach Options")
+	}
+}

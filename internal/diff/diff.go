@@ -21,6 +21,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -51,6 +52,9 @@ type Options struct {
 	Leaf         int           // ranges with at most this many rows on both sides are fetched, not split
 	Rechecks     int           // re-reads allowed per candidate row before it is Unstable
 	RecheckDelay time.Duration // pause before each re-read round
+	// NoRangeRecheck skips the second pass over mismatched ranges; every
+	// re-read is by key, as before range rechecks existed.
+	NoRangeRecheck bool
 }
 
 // Defaults are the settings the gate was tuned on. RecheckDelay is 0: on one
@@ -143,9 +147,10 @@ type differ struct {
 	opt      Options
 	sem      chan struct{} // bounds queries in flight per side
 
-	mu   sync.Mutex
-	obs  map[string]obs // candidate rows from leaf ranges
-	keys map[string][]string
+	mu     sync.Mutex
+	obs    map[string]obs // candidate rows from leaf ranges
+	keys   map[string][]string
+	ranges []keyRange // every leaf range whose checksums differed, even if its rows read equal
 }
 
 func (d *differ) spawn(ctx context.Context, g *errgroup.Group, r keyRange) {
@@ -217,6 +222,7 @@ func (d *differ) leaf(ctx context.Context, r keyRange) error {
 	seen := merge(a, b)
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	d.ranges = append(d.ranges, r)
 	for k, o := range seen.obs {
 		if o.kind() != "" {
 			d.obs[k] = o
@@ -276,7 +282,28 @@ func (d *differ) reverify(ctx context.Context) ([]Row, error) {
 		}
 		return out, nil
 	}
-	kinds, err := converge(ctx, d.obs, d.opt.Rechecks, d.opt.RecheckDelay, read)
+	readRanges := func(ctx context.Context, ranges []keyRange) (map[string]obs, error) {
+		d2 := &differ{src: d.src, dst: d.dst, opt: d.opt, sem: d.sem, obs: map[string]obs{}, keys: map[string][]string{}}
+		g, gctx := errgroup.WithContext(ctx)
+		for _, r := range ranges {
+			d2.spawn(gctx, g, r)
+		}
+		if err := g.Wait(); err != nil {
+			return nil, err
+		}
+		maps.Copy(d.keys, d2.keys)
+		return d2.obs, nil
+	}
+	if betweenPasses != nil {
+		betweenPasses()
+	}
+	var kinds map[string]Kind
+	var err error
+	if d.opt.NoRangeRecheck {
+		kinds, err = converge(ctx, d.obs, d.opt.Rechecks, d.opt.RecheckDelay, read)
+	} else {
+		kinds, err = recheck(ctx, d.obs, d.ranges, d.opt.Rechecks, d.opt.RecheckDelay, readRanges, read)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -288,21 +315,104 @@ func (d *differ) reverify(ctx context.Context) ([]Row, error) {
 	return rows, nil
 }
 
-// converge decides each candidate key. A key is settled when a re-read sees
-// exactly what the previous read saw; it is then a difference if that view
-// differs, or dropped if the two sides now agree. A key still moving after
-// rounds re-reads is Unstable.
+// rangePasses counts second passes that ran. Tests read it.
+var rangePasses atomic.Int64
+
+// betweenPasses runs after the first pass and before the range recheck. Tests
+// use it to change rows at that moment.
+var betweenPasses func()
+
+// recheck confirms what the first pass saw. It spends at most rounds re-reads
+// per candidate; the first is a second pass over the ranges that mismatched in
+// the first, and any later ones are by key (see converge).
+//
+// The second pass checksums those ranges again (adjacent ones merged, see
+// mergeRanges) and bisects the ones that still differ, so it reads nothing
+// outside what the first pass found different. Ranges whose checksums matched
+// the first time are never read again: a row that changes inside one of them
+// after it was read is not caught.
+//
+// A row is reported when two reads in a row see the same difference. One the
+// second pass no longer sees is dropped once a re-read confirms it is equal. A
+// row only the second pass sees (it changed, or arrived, in a mismatched range
+// after that range was read) is a candidate like any other: a key re-read must
+// confirm it, and with no re-read left it comes back Unstable.
+func recheck(ctx context.Context, first map[string]obs, ranges []keyRange, rounds int, delay time.Duration,
+	readRanges func(context.Context, []keyRange) (map[string]obs, error),
+	readKeys func(context.Context, []string) (map[string]obs, error)) (map[string]Kind, error) {
+	merged := mergeRanges(ranges)
+	if len(merged) == 0 {
+		return map[string]Kind{}, nil
+	}
+	if err := sleep(ctx, delay); err != nil {
+		return nil, err
+	}
+	rangePasses.Add(1)
+	cur, err := readRanges(ctx, merged)
+	if err != nil {
+		return nil, err
+	}
+	out, pending := settle(first, cur)
+	rest, err := converge(ctx, pending, rounds-1, delay, readKeys)
+	if err != nil {
+		return nil, err
+	}
+	maps.Copy(out, rest)
+	return out, nil
+}
+
+func sleep(ctx context.Context, d time.Duration) error {
+	if d <= 0 {
+		return nil
+	}
+	select {
+	case <-time.After(d):
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// settle compares one read of the candidates with the one before it. A key is
+// done when both reads saw the same thing: a difference if that view differs,
+// nothing if the sides agree. A key whose view moved, or that this read saw
+// differing for the first time, stays pending with its latest view. A key
+// absent from cur reads as absent from both sides. Views in which the sides
+// agree all count as one view, because a row the second pass no longer lists
+// and one a key re-read finds equal are the same news.
+func settle(prev, cur map[string]obs) (done map[string]Kind, pending map[string]obs) {
+	agreed := func(o obs) obs {
+		if o.kind() == "" {
+			return obs{}
+		}
+		return o
+	}
+	done, pending = map[string]Kind{}, map[string]obs{}
+	for k, p := range prev {
+		switch o := agreed(cur[k]); {
+		case o != agreed(p):
+			pending[k] = o
+		case o.kind() != "":
+			done[k] = o.kind()
+		}
+	}
+	for k, o := range cur {
+		if _, seen := prev[k]; !seen && o.kind() != "" {
+			pending[k] = o
+		}
+	}
+	return done, pending
+}
+
+// converge re-reads candidate keys, up to rounds times, until each settles. A
+// key still moving after the last round is Unstable.
 func converge(ctx context.Context, first map[string]obs, rounds int, delay time.Duration,
 	read func(context.Context, []string) (map[string]obs, error)) (map[string]Kind, error) {
 	prev := first
 	out := map[string]Kind{}
 	for round := 0; round < rounds && len(prev) > 0; round++ {
-		if delay > 0 {
-			select {
-			case <-time.After(delay):
-			case <-ctx.Done():
-				return nil, ctx.Err()
-			}
+		if err := sleep(ctx, delay); err != nil {
+			return nil, err
 		}
 		keys := make([]string, 0, len(prev))
 		for k := range prev {
@@ -312,22 +422,63 @@ func converge(ctx context.Context, first map[string]obs, rounds int, delay time.
 		if err != nil {
 			return nil, err
 		}
-		next := map[string]obs{}
-		for _, k := range keys {
-			o := cur[k] // absent on both sides reads as the zero obs
-			switch {
-			case o != prev[k]:
-				next[k] = o
-			case o.kind() != "":
-				out[k] = o.kind()
-			}
-		}
+		done, next := settle(prev, cur)
+		maps.Copy(out, done)
 		prev = next
 	}
 	for k := range prev {
 		out[k] = Unstable
 	}
 	return out, nil
+}
+
+// bound is one end of a range as a map key. Unbounded ends (nil) are told
+// apart from each other and from real keys.
+type bound struct {
+	key  string
+	open int // 0 real key, -1 unbounded below, +1 unbounded above
+}
+
+func loBound(k []string) bound {
+	if k == nil {
+		return bound{open: -1}
+	}
+	return bound{key: keyString(k)}
+}
+
+func hiBound(k []string) bound {
+	if k == nil {
+		return bound{open: 1}
+	}
+	return bound{key: keyString(k)}
+}
+
+// mergeRanges joins ranges that touch (one's hi is the next one's lo) and
+// drops repeats. The first pass leaves disjoint ranges, and merging keeps
+// their union exactly, so the second pass can't read outside it. Keys can't
+// be ordered here (they are text), so ranges are chained by matching ends.
+func mergeRanges(rs []keyRange) []keyRange {
+	byLo := make(map[bound]keyRange, len(rs))
+	his := make(map[bound]bool, len(rs))
+	for _, r := range rs {
+		byLo[loBound(r.lo)] = r
+		his[hiBound(r.hi)] = true
+	}
+	var out []keyRange
+	for lo, r := range byLo {
+		if lo.open == 0 && his[lo] {
+			continue // some range ends here: it is not the start of a chain
+		}
+		for {
+			next, ok := byLo[hiBound(r.hi)]
+			if !ok {
+				break
+			}
+			r.hi = next.hi
+		}
+		out = append(out, r)
+	}
+	return out
 }
 
 type keyHash struct {
