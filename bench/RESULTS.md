@@ -25,7 +25,7 @@ Run on 2026-12-08, 03:27–04:07 IST, with tablediff built at `2da0216` (the #9 
 | scenario | tablediff median (min–max) | reladiff median (min–max) | ratio td/rd | target | verdict | tablediff bytes | reladiff bytes |
 |---|---|---|---|---|---|---|---|
 | dense: 100,000 changed rows (1%) | 95.9 s (91.2–102.0) | 104.0 s (102.3–107.7) | 0.922 | td ≤ 0.95 × rd | **PASS** | 650.5 MB | 2,298.6 MB |
-| no diff | 5.2 s (5.0–5.4) | 7.2 s (7.0–8.9) | 0.722 | td ≤ 1.2 × rd | **PASS** | 7.7 KB | 65.0 KB |
+| no diff | 5.2 s (5.0–5.4) | 7.2 s (7.0–8.9) | 0.715 | td ≤ 1.2 × rd | **PASS** | 7.7 KB | 65.0 KB |
 | big ID gap: 10^12 jump, 1,000 changed rows | 41.2 s (40.0–121.2) | 81.1 s (76.2–83.3) | 0.508 | none set | tablediff faster | 18.3 MB | 237.1 MB |
 
 Per-run ratios, tablediff/reladiff, timed runs: dense 0.88–0.95, no diff 0.58–0.76, gap 0.51–0.53 apart from one run (1.46).
