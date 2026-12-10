@@ -521,6 +521,11 @@ type queries struct {
 func (s queries) checksum(ctx context.Context, r keyRange) (checksum, error) {
 	where, args := s.q.rangeWhere(r)
 	var c checksum
+	// QueryExecModeExec sends an unnamed statement, so Postgres plans every call
+	// with its own bounds. A cached statement would turn generic after a few
+	// calls and plan the whole-table parallel scan for 150-row ranges (about
+	// 14x slower). The mode is per query, so no pooler setting is needed.
+	args = append([]any{pgx.QueryExecModeExec}, args...)
 	err := s.pool.QueryRow(ctx, "SELECT count(*), coalesce(bit_xor("+s.q.rowHash+"), 0) FROM "+s.q.table+" WHERE "+where, args...).Scan(&c.n, &c.xor)
 	return c, err
 }
