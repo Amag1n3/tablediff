@@ -21,6 +21,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -51,6 +52,9 @@ type Options struct {
 	Leaf         int           // ranges with at most this many rows on both sides are fetched, not split
 	Rechecks     int           // re-reads allowed per candidate row before it is Unstable
 	RecheckDelay time.Duration // pause before each re-read round
+	// NoRangeRecheck skips the second pass over mismatched ranges; every
+	// re-read is by key, as before range rechecks existed.
+	NoRangeRecheck bool
 }
 
 // Defaults are the settings the gate was tuned on. RecheckDelay is 0: on one
@@ -293,7 +297,13 @@ func (d *differ) reverify(ctx context.Context) ([]Row, error) {
 	if betweenPasses != nil {
 		betweenPasses()
 	}
-	kinds, err := recheck(ctx, d.obs, d.ranges, d.opt.Rechecks, d.opt.RecheckDelay, readRanges, read)
+	var kinds map[string]Kind
+	var err error
+	if d.opt.NoRangeRecheck {
+		kinds, err = converge(ctx, d.obs, d.opt.Rechecks, d.opt.RecheckDelay, read)
+	} else {
+		kinds, err = recheck(ctx, d.obs, d.ranges, d.opt.Rechecks, d.opt.RecheckDelay, readRanges, read)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -304,6 +314,9 @@ func (d *differ) reverify(ctx context.Context) ([]Row, error) {
 	slices.SortFunc(rows, func(a, b Row) int { return strings.Compare(keyString(a.Key), keyString(b.Key)) })
 	return rows, nil
 }
+
+// rangePasses counts second passes that ran. Tests read it.
+var rangePasses atomic.Int64
 
 // betweenPasses runs after the first pass and before the range recheck. Tests
 // use it to change rows at that moment.
@@ -334,6 +347,7 @@ func recheck(ctx context.Context, first map[string]obs, ranges []keyRange, round
 	if err := sleep(ctx, delay); err != nil {
 		return nil, err
 	}
+	rangePasses.Add(1)
 	cur, err := readRanges(ctx, merged)
 	if err != nil {
 		return nil, err

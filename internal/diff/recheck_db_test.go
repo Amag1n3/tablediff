@@ -98,3 +98,59 @@ func keysOf(m map[string]harness.Kind) []string {
 	}
 	return out
 }
+
+// TestNoRangeRecheckOnQuiescedCopy compares a pair nobody changes between
+// passes: the default, the flag, and the FULL OUTER JOIN must agree, and the
+// flag must not run the second pass.
+func TestNoRangeRecheckOnQuiescedCopy(t *testing.T) {
+	ctx := context.Background()
+	ua, ub := pgtest.URLs(t)
+	a, b := pgtest.Conns(t)
+	src, dst := pool(t, ua, srcSession), pool(t, ub, dstSession)
+
+	var p *harness.Pair
+	run := func(noRange bool) (map[string]harness.Kind, int64) {
+		opt := Defaults
+		opt.NoRangeRecheck = noRange
+		before := rangePasses.Load()
+		rows, err := Tables(ctx, Side{src, p.Source}, Side{dst, p.Target}, opt)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := map[string]harness.Kind{}
+		for _, r := range rows {
+			got[harness.KeyString(r.Key)] = harness.Kind(r.Kind)
+		}
+		return got, rangePasses.Load() - before
+	}
+	for _, k := range harness.KeyKinds {
+		if k == harness.KeyText {
+			continue
+		}
+		var err error
+		p, err = harness.Build(ctx, a, harness.Case{Key: k, Seed: 2, Rows: 1500})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := harness.Mirror(ctx, a, b, p); err != nil {
+			t.Fatal(err)
+		}
+		truth, err := harness.Oracle(ctx, a, p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		def, defPasses := run(false)
+		flag, flagPasses := run(true)
+		if len(truth) == 0 {
+			t.Errorf("%s: nothing differs, the case proves nothing", k)
+		}
+		if !maps.Equal(def, truth) || !maps.Equal(flag, truth) {
+			t.Errorf("%s: truth %d, default %d, flag %d rows", k, len(truth), len(def), len(flag))
+		}
+		if defPasses != 1 || flagPasses != 0 {
+			t.Errorf("%s: second passes: default %d, flag %d; want 1 and 0", k, defPasses, flagPasses)
+		}
+		harness.Drop(ctx, a, p)
+		harness.Drop(ctx, b, p)
+	}
+}

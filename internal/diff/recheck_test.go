@@ -208,3 +208,47 @@ func TestRecheckWithoutMismatchedRangesReadsNothing(t *testing.T) {
 		t.Fatalf("got %v, %v", got, err)
 	}
 }
+
+func TestNoRangeRecheckWiring(t *testing.T) {
+	// Pure: the flag path is the branch in reverify that calls converge
+	// directly. Here we only check that both paths agree on a quiesced view
+	// through the fake readers, and that the range reader is not called.
+	changed := obs{inSrc: true, inDst: true, srcHash: 1, dstHash: 2}
+	first := map[string]obs{"a": changed, "b": changed}
+	ranges := []keyRange{span(0, 10)}
+	rangeCalls := 0
+	readRanges := func(context.Context, []keyRange) (map[string]obs, error) {
+		rangeCalls++
+		return map[string]obs{"a": changed, "b": changed}, nil
+	}
+	keyCalls := 0
+	readKeys := func(_ context.Context, keys []string) (map[string]obs, error) {
+		keyCalls++
+		out := map[string]obs{}
+		for _, k := range keys {
+			out[k] = changed
+		}
+		return out, nil
+	}
+	withPass, err := recheck(context.Background(), first, ranges, 3, 0, readRanges, readKeys)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rangeCalls != 1 {
+		t.Fatalf("default path: range reads = %d, want 1", rangeCalls)
+	}
+	keyCalls = 0
+	noPass, err := converge(context.Background(), first, 3, 0, readKeys)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rangeCalls != 1 {
+		t.Errorf("flag path read ranges: %d", rangeCalls)
+	}
+	if keyCalls != 1 {
+		t.Errorf("flag path key reads = %d, want 1 (rows held on the first key re-read)", keyCalls)
+	}
+	if !maps.Equal(withPass, noPass) {
+		t.Errorf("quiesced: default %v, flag path %v", withPass, noPass)
+	}
+}
