@@ -43,7 +43,7 @@ bench/summarize-reladiff-rerun.sh /tmp/reladiff-rerun.tsv
 
 ## Range rechecks, both modes, dense (2026-12-10)
 
-Dense only (10M rows, 100,000 changed). tablediff at `92b9e57` (this PR's head, which includes main with #12), in two modes: default (range rechecks on) and `-no-range-recheck`. reladiff 0.6.0 with `PGTZ=UTC`. Box clock 14:14–14:40. Raw numbers: [`results/range-recheck-dense.tsv`](results/range-recheck-dense.tsv). One warm-up per mode, then 5 timed runs, interleaved, the first mode rotating each run. Every run's key set matched the 100,000 planted rows. Ratios are from raw millisecond medians. One reladiff run had wall 124.1 s against monotonic 110.1 s (a box pause); it is kept, and the median of 5 doesn't depend on it. One flag run, 61.5 s, has no clock pause and is kept as an outlier.
+Dense only (10M rows, 100,000 changed). tablediff at `92b9e57` (the code of this PR; later commits are docs only), in two modes: default (range rechecks on) and `-no-range-recheck`. reladiff 0.6.0 with `PGTZ=UTC`. Box clock 14:14–14:40. Raw numbers: [`results/range-recheck-dense.tsv`](results/range-recheck-dense.tsv). One warm-up per mode, then 5 timed runs, interleaved, the first mode rotating each run. Every run's key set matched the 100,000 planted rows. Ratios are from raw millisecond medians. One reladiff run had wall 124.1 s against monotonic 110.1 s (a box pause); it is kept, and the median of 5 doesn't depend on it. One flag run, 61.5 s, has no clock pause and is kept as an outlier.
 
 | mode | median (min–max) | ratio to reladiff | dense target td ≤ 0.95 × rd |
 |---|---|---|---|
