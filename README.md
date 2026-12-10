@@ -43,9 +43,13 @@ Each row is hashed to 64 bits (`hashtextextended` over a canonical encoding), an
 
 ## Live data and replicas
 
-tablediff targets live replicas: either side can change while it runs. The two databases are read without a shared snapshot, and each range is read once. **A row that changes after its range was read is not caught.** Only rows that already looked different when their range was read are re-read, by key, from both sides, until two reads in a row agree, up to `-rechecks` times. Rows that never settle are reported as `?` (unstable). Re-running the bisection on ranges that mismatched is planned for later; it would catch later changes inside those ranges, but not inside ranges whose checksum matched.
+tablediff targets live replicas: either side can change while it runs. The two databases are read without a shared snapshot, and each range is read once in the first pass.
 
-`-recheck-delay` defaults to 0. When the target is a replica, use about `1s` (`-recheck-delay 1s`) so replication lag can close between reads.
+After the first pass, the second pass runs the checksum and bisection again on only the ranges that mismatched in the first (touching ranges are merged, and it never reads outside them). A row is reported when two reads in a row see the same difference. A row that differed in the first pass but no longer does is dropped. A row that only the second pass sees, because it changed inside a mismatched range after that range was read, is re-read by key and reported if it holds. `-rechecks` bounds all of this: the second pass is the first re-read and later ones are by key, so a row still moving after `-rechecks` re-reads is reported as `?` (unstable). The ranges themselves are read twice at most; a range that keeps changing is not re-bisected again, its rows just go through the key re-reads.
+
+**The limit: ranges whose checksum matched in the first pass are not rechecked.** A row that changes inside one of them after it was read is not caught. The second pass also costs about another full pass over the mismatched ranges: nothing on a table with no differences, roughly double on one that differs everywhere.
+
+`-recheck-delay` defaults to 0 and is the pause before each re-read, including the second pass. When the target is a replica, use about `1s` (`-recheck-delay 1s`) so replication lag can close between reads. With a delay shorter than the lag, a row the replica has not caught up on reads as the same difference twice and is reported: the recheck confirms that two reads agree, not that the difference is permanent.
 
 ## Bisection shape
 
