@@ -45,11 +45,13 @@ bench/summarize-reladiff-rerun.sh /tmp/reladiff-rerun.tsv
 
 Dense only (10M rows, 100,000 changed). tablediff at `92b9e57` (this PR's head, which includes main with #12), in two modes: default (range rechecks on) and `-no-range-recheck`. reladiff 0.6.0 with `PGTZ=UTC`. Box clock 14:14–14:40. Raw numbers: [`results/range-recheck-dense.tsv`](results/range-recheck-dense.tsv). One warm-up per mode, then 5 timed runs, interleaved, the first mode rotating each run. Every run's key set matched the 100,000 planted rows. Ratios are from raw millisecond medians. One reladiff run had wall 124.1 s against monotonic 110.1 s (a box pause); it is kept, and the median of 5 doesn't depend on it. One flag run, 61.5 s, has no clock pause and is kept as an outlier.
 
-| mode | median (min–max) | ratio to reladiff | target td ≤ 0.95 × rd |
+| mode | median (min–max) | ratio to reladiff | dense target td ≤ 0.95 × rd |
 |---|---|---|---|
-| tablediff default (range rechecks on) | 85.7 s (84.2–93.7) | 0.813 | **PASS** |
+| tablediff default (range rechecks on) | 85.7 s (84.2–93.7) | 0.813 | not reliable, see below |
 | tablediff `-no-range-recheck` | 46.4 s (41.4–61.5) | 0.441 | **PASS** |
 | reladiff 0.6.0 | 105.4 s (94.3–124.1) | 1 | |
+
+**Two sessions for the default.** In an earlier clean run the default took 80.08 s (median of 3, box clock 13:21–13:29), and reladiff took 80.05 s in the #12 same-session run (median of 5). Those two figures are from different sessions, so the ratio of about 1.00 compares sessions. In the 2026-12-10 run above, the default was 85.7 s against reladiff's 105.4 s in the same session, 0.813. So the default runs at about 0.8–1.0x reladiff depending on the session and does not reliably meet the 0.95 target. `-no-range-recheck` is the mode that meets it (0.441).
 
 Default / `-no-range-recheck` = 1.845: the second pass costs about 85% on dense, where almost every leaf mismatches. The flag gives up the second pass's check of rows that changed inside mismatched ranges after they were read.
 
